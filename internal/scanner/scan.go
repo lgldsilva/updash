@@ -10,7 +10,8 @@ import (
 const (
 	defaultSourceTimeout = 45 * time.Second
 	brewSourceTimeout    = 90 * time.Second
-	aptSourceTimeout     = 20 * time.Second
+	// apt list --upgradable -q can take >20s on busy hosts or large package caches.
+	aptSourceTimeout = 45 * time.Second
 	// AI Agents (~10 CLI probes, several Node.js cold-starts) and OpenCode
 	// Plugins (full npm dependency-tree registry check) are cheap on an
 	// idle machine but RunAll fires every source concurrently — on a
