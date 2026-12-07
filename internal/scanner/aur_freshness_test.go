@@ -425,7 +425,10 @@ func TestFetchAURFlagged_partialCoverageAcrossBatches(t *testing.T) {
 		names = append(names, name)
 		foreign[name] = "1.0-1"
 	}
-	names = append(names, "zz-late")
+	// zz-late is appended to keep the intent explicit (the sentinel sorts
+	// last); the slice itself is documentation — fetchAURFlagged derives its
+	// own sorted batches from the foreign map.
+	_ = append(names, "zz-late")
 	foreign["zz-late"] = "1.0-1"
 	orig := aurHTTPGet
 	aurHTTPGet = func(_ context.Context, rawURL string, _ int64) ([]byte, error) {

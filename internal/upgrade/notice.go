@@ -94,7 +94,9 @@ func printReleaseNotice(w io.Writer, current string, res noticeResult) {
 		return
 	}
 	if line, ok := releaseNoticeLine(current, res.latest); ok {
-		fmt.Fprintln(w, line)
+		// The notice is best-effort by contract: Finish never reports the
+		// write error and never changes an exit code.
+		_, _ = fmt.Fprintln(w, line)
 	}
 }
 
