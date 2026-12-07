@@ -31,6 +31,7 @@ scanner/             → Source interface + RunAll() (parallel, max 6 workers)
   ├── agents.go      → AI CLIs + npm global outdated merge
   ├── npm_protected.go → packages owned by another path (excluded from npm batch)
   ├── npm_prefixes.go  → multi-prefix global npm scan (active + legacy ~/.npm-global; shadowed copies report-only)
+  ├── aur_freshness    → AUR RPC info probes (scanner → upgrade/ BoundedClient, bounded HTTP for freshness probes)
   ├── homelab_clean  → retention cleanups (env-driven)
   └── cleanup.go     → brew/docker/npm/go caches, SDKMAN majors, pacman/yay caches + orphans
 updater/             → batch updates (brew/mas/npm/opencode plugins/agents)

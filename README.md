@@ -97,6 +97,7 @@ keeps ownership of updates, signatures, and rollback.
 | `UPDASH_TLS_CA_CERT` | Extra CA certificate for a self-signed host |
 | `UPDASH_ALLOW_SELF_UPDATE` | `1` overrides the package-manager ownership guard |
 | `UPDASH_SKIP_AUTO_UPGRADE` | `1` disables the startup upgrade check and the end-of-run release notice |
+| `UPDASH_AUR_RPC` | AUR RPC v5 base URL (default `https://aur.archlinux.org/rpc/v5`) |
 
 ### Headless release notice
 
@@ -297,6 +298,11 @@ make coverage      # full coverage report
 
 Coverage gate packages (`≥90%`): `model`, `config`, `sizefmt`, `cli`, `retention`, `upgrade`.
 I/O packages (`scanner`, `tui`, `cleaner`, `updater`, `elevate`, `platform`) are race-tested without the 90% floor.
+
+Tests that touch the real network are gated behind `UPDASH_LIVE=1` and skipped
+otherwise (e.g. `TestAURInfoLive` in `internal/scanner`, which queries the real
+AUR RPC v5 `info` endpoint); the default suite stays hermetic behind strict
+exec/HTTP mocks.
 
 Architecture notes: see [AGENTS.md](./AGENTS.md). CI: [`.github/workflows/`](./.github/workflows/).
 
