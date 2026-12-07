@@ -579,7 +579,13 @@ func (s *State) renderItemStyled(item *model.Item) string {
 			lipgloss.NewStyle().Render(tuiIndent),
 			VerCurrentStyle.Render("ⓘ " + truncatePlain(item.CurrentVer, m.ver*2)),
 		}
-		if note := scanner.AgentUpdateCheckNote(item.Name); note != "" && m.note > 0 {
+		// A recorded fact (a shadowed install) leads the note column; only a
+		// row without one falls back to the update-check hint.
+		note := item.Log
+		if note == "" {
+			note = scanner.AgentUpdateCheckNote(item.Name)
+		}
+		if note != "" && m.note > 0 {
 			parts = append(parts,
 				lipgloss.NewStyle().Render(tuiIndent),
 				VerCurrentStyle.Render(truncatePlain(note, m.note)),
