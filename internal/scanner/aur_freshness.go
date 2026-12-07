@@ -158,9 +158,12 @@ func (f *aurFreshness) join() []*model.Item {
 }
 
 // fetchAURFlagged asks the AUR RPC v5 info endpoint, in batches, which
-// foreign packages are flagged out-of-date. Every failure is silent: a
-// failing batch produces no rows (earlier batches keep theirs — partial
-// coverage), and the `yay -Qua` result stays the only pacman truth.
+// foreign packages are flagged out-of-date, then (unless opted out) runs
+// the upstream release phase over the same results. Every failure is
+// silent: a failing batch produces no rows (earlier batches keep theirs —
+// partial coverage), and the `yay -Qua` result stays the only pacman truth.
+// P3 consumes the results of the batches that succeeded — a failed RPC
+// leaves no results, so no HEAD probes happen either.
 func fetchAURFlagged(ctx context.Context, foreign map[string]string) []*model.Item {
 	if len(foreign) == 0 {
 		return nil
@@ -171,35 +174,53 @@ func fetchAURFlagged(ctx context.Context, foreign map[string]string) []*model.It
 	defer restore()
 
 	var rows []*model.Item
+	var results []aurInfoResult
 	names := sortedAURNames(foreign)
 	for _, batch := range splitAURBatches(names, aurRPCBatchSize) {
 		if freshCtx.Err() != nil {
 			break // deadline or cancelled scan ctx: silence for the rest
 		}
-		got, err := aurInfoBatch(freshCtx, batch, foreign)
+		got, batchResults, err := aurInfoBatch(freshCtx, batch, foreign)
 		if err != nil {
 			break // the failing batch contributes no rows; earlier ones stay
 		}
+		results = append(results, batchResults...)
 		rows = append(rows, got...)
+	}
+	if aurUpstreamEnabled() {
+		// Priority flagged > upstream: skip names already rowed.
+		rows = append(rows, fetchAURUpstream(freshCtx, results, foreign, rowNames(rows))...)
 	}
 	return rows
 }
 
-// aurInfoBatch queries one batch of names and returns its flagged rows.
-func aurInfoBatch(ctx context.Context, names []string, foreign map[string]string) ([]*model.Item, error) {
+// rowNames collects the names already present in a row list, for the
+// one-row-per-package priority rules.
+func rowNames(items []*model.Item) map[string]struct{} {
+	seen := make(map[string]struct{}, len(items))
+	for _, it := range items {
+		seen[it.Name] = struct{}{}
+	}
+	return seen
+}
+
+// aurInfoBatch queries one batch of names and returns its flagged rows
+// together with the raw results (the P3 upstream phase consumes the URL
+// and Version fields of the same response — no second RPC call).
+func aurInfoBatch(ctx context.Context, names []string, foreign map[string]string) ([]*model.Item, []aurInfoResult, error) {
 	raw, err := aurInfoURL(aurRPCBase(), names)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	body, err := aurHTTPGet(ctx, raw, aurRPCBodyLimit)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	resp, err := parseAURInfoResponse(body)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return aurFlaggedItems(resp.Results, foreign), nil
+	return aurFlaggedItems(resp.Results, foreign), resp.Results, nil
 }
 
 func aurRPCBase() string {

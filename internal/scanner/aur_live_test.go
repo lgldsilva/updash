@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -45,5 +46,45 @@ func TestAURInfoLive(t *testing.T) {
 	}
 	if resp.Results[0].Name != "yay" {
 		t.Fatalf("expected the yay result, got %+v", resp.Results[0])
+	}
+}
+
+// Live GitHub /releases/latest redirect resolution (P3) — the only real-
+// GitHub proof of the redirect contract (the hermetic smokes use a local
+// fixture server): resolve the latest release tag of lgldsilva/updash
+// through the real aurHTTPHead seam and the real bounded client, and assert
+// the tag looks like a release (v-prefixed, parseable by releaseTuple).
+// Gated behind UPDASH_LIVE=1 like TestAURInfoLive.
+func TestAURUpstreamLive(t *testing.T) {
+	if os.Getenv("UPDASH_LIVE") != "1" {
+		t.Skip("live GitHub redirect test (set UPDASH_LIVE=1)")
+	}
+
+	restoreClient := installAURHTTPClient(newAURClient())
+	defer restoreClient()
+	origGet, origHead := aurHTTPGet, aurHTTPHead
+	aurHTTPGet, aurHTTPHead = realAURHTTPGet, realAURHTTPHead
+	t.Cleanup(func() { aurHTTPGet, aurHTTPHead = origGet, origHead })
+
+	// The same per-request bound the phase uses: min(4s, remaining budget).
+	ctx, cancel := context.WithTimeout(context.Background(), releaseProbeTimeout)
+	defer cancel()
+
+	finalURL, status, err := aurHTTPHead(ctx, githubReleasesURL("lgldsilva", "updash"))
+	if err != nil {
+		t.Fatalf("live /releases/latest HEAD must succeed: %v", err)
+	}
+	if status != 200 {
+		t.Fatalf("expected HTTP 200 after redirects, got %d (final %q)", status, finalURL)
+	}
+	tag, ok := releaseTagFromURL(finalURL)
+	if !ok {
+		t.Fatalf("the final URL %q must carry a /releases/tag/ segment", finalURL)
+	}
+	if !strings.HasPrefix(tag, "v") {
+		t.Fatalf("expected a v-prefixed tag, got %q", tag)
+	}
+	if _, valid := releaseTuple(tag); !valid {
+		t.Fatalf("the returned tag %q must parse as a release tuple", tag)
 	}
 }
