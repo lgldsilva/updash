@@ -237,8 +237,9 @@ func shadowAuditRows(candidates []shadowCandidate, targetOwners, entryOwners map
 
 // runShadowAudit runs the opt-in audit: list the PATH dirs that precede
 // /usr/bin, find their executables that shadow a managed binary (same-file
-// symlinks skipped before any pacman call), then resolve owners with at most
-// two batched `pacman -Qo` calls. It never executes a shadowing file
+// entries skipped before any pacman call), then resolve owners with at most
+// two batched `pacman -Qo` calls — the second (PATH entries) only when at
+// least one target came back owned. It never executes a shadowing file
 // (--version on arbitrary tools can launch GUIs) and every failure stays
 // silent: no audit, no row, no error.
 func runShadowAudit(ctx context.Context) []*model.Item {
@@ -259,5 +260,15 @@ func runShadowAudit(ctx context.Context) []*model.Item {
 		targetPaths[i] = c.refPath
 		entryPaths[i] = c.entry
 	}
-	return shadowAuditRows(candidates, pacmanOwners(ctx, targetPaths), pacmanOwners(ctx, entryPaths))
+	targetOwners := pacmanOwners(ctx, targetPaths)
+	// The entries call is lazy: each -Qo process loads the local db, so it
+	// only runs when at least one /usr/bin/<name> target is owned — an
+	// unowned target can never produce a row (shadowAuditRows' !owned
+	// branch), regardless of who owns the PATH entry.
+	for _, c := range candidates {
+		if _, owned := targetOwners[c.refPath]; owned {
+			return shadowAuditRows(candidates, targetOwners, pacmanOwners(ctx, entryPaths))
+		}
+	}
+	return nil
 }

@@ -479,6 +479,29 @@ func TestRunShadowAudit_disabled(t *testing.T) {
 	}
 }
 
+// Negative case for the !owned branch: an unowned /usr/bin/<name> never
+// yields a row — and with the entries call evaluated lazily, no second
+// pacman -Qo is spent either.
+func TestRunShadowAudit_unownedTargetNoRowNoSecondCall(t *testing.T) {
+	refDir, shimDir, _ := shadowFixture(t)
+	shadowWriteFile(t, filepath.Join(refDir, "tool"), true)
+	shadowWriteFile(t, filepath.Join(shimDir, "tool"), true)
+	// No owned paths at all: the /usr/bin/tool target is unowned.
+	calls := withShadowExec(t, nil)
+	t.Setenv(envShadowAudit, "1")
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+refDir)
+
+	if rows := runShadowAudit(context.Background()); len(rows) != 0 {
+		t.Fatalf("an unowned target must produce no row, got %+v", rows)
+	}
+	if got := len(*calls); got != 1 {
+		t.Fatalf("expected exactly 1 pacman -Qo call (targets only), got %d", got)
+	}
+	if got := (*calls)[0].args; strings.Join(got, " ") != "-Qo -- "+filepath.Join(refDir, "tool") {
+		t.Fatalf("the single call must query the target, got %v", got)
+	}
+}
+
 func TestRunShadowAudit_silentOnFailure(t *testing.T) {
 	refDir, shimDir, _ := shadowFixture(t)
 	shadowWriteFile(t, filepath.Join(refDir, "tool"), true)
