@@ -69,11 +69,21 @@ var (
 	realExecCommandEnv func(ctx context.Context, env []string, name string, args ...string) ([]byte, error)
 )
 
+// defaultAURHTTPGet/Head hold the AUR HTTP seam values captured at init;
+// TestMain replaces them with the strict mocks (never real exec, never
+// real HTTP in unit tests).
+var (
+	defaultAURHTTPGet  func(ctx context.Context, url string, limit int64) ([]byte, error)
+	defaultAURHTTPHead func(ctx context.Context, url string) (string, int, error)
+)
+
 func init() {
 	realExecCommand, realExecCombined, realExecCommandEnv = execCommand, execCombined, execCommandEnv
 	defaultExecCommand = execCommand
 	defaultExecCombined = execCombined
 	defaultExecCommandEnv = execCommandEnv
+	defaultAURHTTPGet = aurHTTPGet
+	defaultAURHTTPHead = aurHTTPHead
 }
 
 // withRealExec opts one test into the production runner. Use it only with a
@@ -84,6 +94,17 @@ func withRealExec(t *testing.T) {
 	t.Cleanup(enableMocks)
 }
 
+// mockAURHTTPGet/mockAURHTTPHead are the strict test replacements for the
+// AUR HTTP seams: any unmocked call fails, so no unit test reaches the
+// network (same discipline as the exec seams).
+func mockAURHTTPGet(_ context.Context, url string, _ int64) ([]byte, error) {
+	return nil, fmt.Errorf("unmocked AUR HTTP GET: %s", url)
+}
+
+func mockAURHTTPHead(_ context.Context, url string) (string, int, error) {
+	return "", 0, fmt.Errorf("unmocked AUR HTTP HEAD: %s", url)
+}
+
 // enableMocks replaces execCommand with the mock.
 func enableMocks() {
 	execCommand = mockExecCommand
@@ -91,6 +112,8 @@ func enableMocks() {
 	execCommandEnv = func(ctx context.Context, _ []string, name string, args ...string) ([]byte, error) {
 		return mockExecCommand(ctx, name, args...)
 	}
+	aurHTTPGet = mockAURHTTPGet
+	aurHTTPHead = mockAURHTTPHead
 }
 
 // disableMocks restores the real implementation.
@@ -98,6 +121,8 @@ func disableMocks() {
 	execCommand = defaultExecCommand
 	execCombined = defaultExecCombined
 	execCommandEnv = defaultExecCommandEnv
+	aurHTTPGet = defaultAURHTTPGet
+	aurHTTPHead = defaultAURHTTPHead
 }
 
 // TestMain makes the package hermetic: scanners only read, but a test that
@@ -111,6 +136,8 @@ func TestMain(m *testing.M) {
 	defaultExecCommandEnv = func(ctx context.Context, _ []string, name string, args ...string) ([]byte, error) {
 		return mockExecCommand(ctx, name, args...)
 	}
+	defaultAURHTTPGet = mockAURHTTPGet
+	defaultAURHTTPHead = mockAURHTTPHead
 	enableMocks()
 	os.Exit(m.Run())
 }

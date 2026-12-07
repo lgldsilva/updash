@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -27,13 +28,44 @@ func (s *PacmanSource) scanYay(ctx context.Context) ([]*model.Item, error) {
 	// `yay -Qua` restricts the check to AUR packages only, so official-repo
 	// (core/extra/multilib) upgrades would go unnoticed. Combine both probes:
 	// checkupdates for official repos (copies the sync db, so no root and no
-	// db lock needed) and `yay -Qua` for AUR foreign packages.
+	// db lock needed) and `yay -Qua` for AUR foreign packages. The AUR
+	// freshness probes start after `pacman -Qm` and overlap both.
+	foreign := listForeignPackages(ctx)
+	freshness := startAURFreshness(ctx, foreign)
+
 	official, probe := pacmanOfficialRepoUpdates(ctx)
 	out, err := execCommand(ctx, binYay, "-Qua")
-	return combineYayScan(official, probe, out, err), nil
+
+	return combineYayScan(ctx, official, probe, out, err, freshness.join()), nil
 }
 
-func combineYayScan(official []*model.Item, probe *model.Item, out []byte, err error) []*model.Item {
+// listForeignPackages lists the foreign (AUR / locally built) packages as
+// name -> installed "<ver>-<rel>". LC_ALL=C keeps the parsing independent
+// of the host locale. A failing listing (missing pacman, non-zero exit,
+// empty output) skips the freshness work silently: no rows, no error row.
+func listForeignPackages(ctx context.Context) map[string]string {
+	out, err := execCommandEnv(ctx, append(os.Environ(), "LC_ALL=C"), binPacman, "-Qm")
+	if err != nil || len(strings.TrimSpace(string(out))) == 0 {
+		return nil
+	}
+	return parseForeignPackages(string(out))
+}
+
+// parseForeignPackages parses `pacman -Qm` output ("<name> <ver>-<rel>"
+// lines); anything else is skipped.
+func parseForeignPackages(out string) map[string]string {
+	foreign := make(map[string]string)
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) != 2 {
+			continue
+		}
+		foreign[fields[0]] = fields[1]
+	}
+	return foreign
+}
+
+func combineYayScan(ctx context.Context, official []*model.Item, probe *model.Item, out []byte, err error, flagged []*model.Item) []*model.Item {
 	aur := parsePacmanArrowLines(string(out), true)
 	items := dedupePacmanItems(append(append([]*model.Item{}, official...), aur...))
 	if probe != nil {
@@ -42,7 +74,34 @@ func combineYayScan(official []*model.Item, probe *model.Item, out []byte, err e
 	if err != nil && len(aur) == 0 && len(strings.TrimSpace(string(out))) != 0 {
 		items = append(items, errItem(binYay, model.CatPacman, err))
 	}
+	items = appendPacmanInfoRows(items, flagged)
+	items = appendPacmanInfoRows(items, runShadowAudit(ctx))
 	return okOrOutdated(binYay, model.CatPacman, items)
+}
+
+// appendPacmanInfoRows appends informational rows (AUR flagged / upstream
+// ahead / shadow audit) after dedupePacmanItems and the probe/error items,
+// skipping any name already present: dedupe is first-wins by Name, so an
+// earlier info row would silently drop an outdated row — outdated wins.
+// The shadow audit rows take the same path (the last append in
+// combineYayScan, before okOrOutdated), so a lone shadow row replaces the
+// yay StatusOK item like the flagged rows do.
+func appendPacmanInfoRows(items, info []*model.Item) []*model.Item {
+	if len(info) == 0 {
+		return items
+	}
+	seen := make(map[string]struct{}, len(items))
+	for _, it := range items {
+		seen[it.Name] = struct{}{}
+	}
+	for _, it := range info {
+		if _, dup := seen[it.Name]; dup {
+			continue
+		}
+		seen[it.Name] = struct{}{}
+		items = append(items, it)
+	}
+	return items
 }
 
 // pacmanOfficialRepoUpdates lists pending official-repo upgrades via

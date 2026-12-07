@@ -169,7 +169,7 @@ func printAgentSummary(s *model.SourceSummary) (outdated, needsSudo, manualOnly 
 			case model.StatusOK:
 				fmt.Printf("    ✓ %s  %s\n", it.Name, it.CurrentVer)
 			case model.StatusInfo:
-				fmt.Printf("    ℹ %s  %s (%s)\n", it.Name, it.CurrentVer, agentFreshnessNote(it))
+				fmt.Printf("    ℹ %s  %s (%s)\n", it.Name, it.CurrentVer, agentInfoNote(it))
 			case model.StatusUnverified:
 				fmt.Printf("    ? %s  %s (verification failed)\n", it.Name, it.CurrentVer)
 			case model.StatusError:
@@ -307,6 +307,16 @@ func printVerifyUnattempted(items []*model.Item) {
 		printOutdatedLine(it)
 	}
 	fmt.Println("    → run again to pick them up")
+}
+
+// agentInfoNote is the parenthetical on an informational agent row: a
+// recorded fact (a shadowed OpenCode install) prints verbatim; only a row
+// without one falls back to the freshness note.
+func agentInfoNote(it *model.Item) string {
+	if it != nil && it.Log != "" {
+		return it.Log
+	}
+	return agentFreshnessNote(it)
 }
 
 // agentFreshnessNote is the parenthetical on an informational agent row.
