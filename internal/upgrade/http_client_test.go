@@ -22,25 +22,18 @@ import (
 
 // ── Bounded clients for scanner probes ────────────────────────────────────
 
-// redirectingServer answers every request with a 302 back to itself,
-// counting the hops it served.
+// redirectingServer answers every request with a 302 to a relative path,
+// counting the hops it served. The Location is fixed (never request data)
+// so the target stays the loopback URL the client asked for.
 func redirectingServer(t *testing.T) (*httptest.Server, *int) {
 	t.Helper()
 	hops := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hops++
-		http.Redirect(w, r, srvURL(r), http.StatusFound)
+		http.Redirect(w, r, "/next", http.StatusFound)
 	}))
 	t.Cleanup(srv.Close)
 	return srv, &hops
-}
-
-func srvURL(r *http.Request) string {
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return scheme + "://" + r.Host + "/next"
 }
 
 func TestBoundedClient_boundsRedirectChainAt3(t *testing.T) {
