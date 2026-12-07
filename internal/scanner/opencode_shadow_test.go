@@ -1,0 +1,268 @@
+package scanner
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/lgldsilva/updash/internal/model"
+)
+
+// shadowExecErr is the strict-mock failure for any command the shadow tests
+// did not expect, mirroring mock_test.go's discipline.
+func shadowExecErr(name string, args []string) error {
+	return fmt.Errorf("unmocked command: %s %v: %w", name, args, exec.ErrNotFound)
+}
+
+// shadowLayout builds a temp OpenCode install layout: binDir/opencode (the
+// PATH entry) and home/.opencode/bin/opencode (the canonical curl-installer
+// file), each a #!/bin/sh script echoing the given version line. Either
+// version may be "" to skip creating that file (a missing canonical file).
+func shadowLayout(t *testing.T, entryVersion, canonicalVersion string) (entry, canonical string) {
+	t.Helper()
+	binDir := t.TempDir()
+	home := t.TempDir()
+	entry = filepath.Join(binDir, binOpenCode)
+	canonical = filepath.Join(home, ".opencode", "bin", "opencode")
+	if entryVersion != "" {
+		writeShadowScript(t, entry, entryVersion)
+	}
+	if canonicalVersion != "" {
+		writeShadowScript(t, canonical, canonicalVersion)
+	}
+	return entry, canonical
+}
+
+func writeShadowScript(t *testing.T, path, versionLine string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n"
+	if versionLine != "" {
+		script += "echo " + versionLine + "\n"
+	}
+	if err := os.WriteFile(path, []byte(script), 0o750); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// shadowSeams points the OpenCode I/O seams at a temp layout and swaps the
+// exec seam for a counting strict mock that answers the canonical --version
+// probe with canonicalVersion. The returned func lists every exec'd command
+// ("name args"), so tests can assert the probe ran (or never ran).
+func shadowSeams(t *testing.T, entry, home, canonicalVersion string) func() []string {
+	t.Helper()
+	var calls []string
+	prevLook, prevHome, prevEval, prevStat, prevExec :=
+		openCodeLookPath, openCodeUserHome, openCodeEvalSymlinks, openCodeStat, execCommand
+	openCodeLookPath = func(string) (string, error) { return entry, nil }
+	openCodeUserHome = func() (string, error) { return home, nil }
+	openCodeEvalSymlinks = filepath.EvalSymlinks
+	openCodeStat = os.Stat
+	canonical := filepath.Join(home, ".opencode", "bin", "opencode")
+	execCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		if name == canonical && strings.Join(args, " ") == flagVersion {
+			return []byte(canonicalVersion), nil
+		}
+		return nil, shadowExecErr(name, args)
+	}
+	t.Cleanup(func() {
+		openCodeLookPath, openCodeUserHome = prevLook, prevHome
+		openCodeEvalSymlinks, openCodeStat, execCommand = prevEval, prevStat, prevExec
+	})
+	return func() []string { return append([]string(nil), calls...) }
+}
+
+func shadowItem(status model.Status, current string) *model.Item {
+	return &model.Item{
+		Name: "OpenCode", Category: model.CatAgent, Status: status,
+		CurrentVer: current, PackageID: OpenCodePackageV1,
+	}
+}
+
+func shadowLog(entry string) string {
+	return "shadowed: " + entry + " (v1.19.6) on PATH hides the newer v2.4.2 at ~/.opencode/bin/opencode"
+}
+
+func TestOpenCodeShadow_NewerCanonicalGetsRow(t *testing.T) {
+	entry, canonical := shadowLayout(t, "opencode 1.19.6", "opencode 2.4.2")
+	// Derive the home from the canonical path: strip /.opencode/bin/opencode.
+	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+	execCalls := shadowSeams(t, entry, home, "opencode 2.4.2")
+
+	it := shadowItem(model.StatusOK, "1.19.6")
+	applyOpenCodeShadow(t.Context(), []*model.Item{it})
+
+	if it.Status != model.StatusInfo {
+		t.Fatalf("status = %v, want info", it.Status)
+	}
+	if it.Log != shadowLog(entry) {
+		t.Fatalf("log = %q", it.Log)
+	}
+	got := execCalls()
+	if len(got) != 1 || !strings.HasSuffix(got[0], " --version") {
+		t.Fatalf("expected exactly the canonical --version probe, got %v", got)
+	}
+}
+
+func TestOpenCodeShadow_SameFileViaSymlink_NoRowNoProbe(t *testing.T) {
+	// One install: the PATH entry is a symlink switch pointing at the
+	// canonical file. No row and no --version exec may happen.
+	entry, canonical := shadowLayout(t, "opencode 1.19.6", "opencode 2.4.2")
+	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+	if err := os.Remove(entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(canonical, entry); err != nil {
+		t.Fatal(err)
+	}
+	execCalls := shadowSeams(t, entry, home, "opencode 2.4.2")
+
+	it := shadowItem(model.StatusOK, "1.19.6")
+	applyOpenCodeShadow(t.Context(), []*model.Item{it})
+
+	if it.Status != model.StatusOK || it.Log != "" {
+		t.Fatalf("one install must stay untouched: %+v", it)
+	}
+	if got := execCalls(); len(got) != 0 {
+		t.Fatalf("no probe expected, got %v", got)
+	}
+}
+
+func TestOpenCodeShadow_OlderCanonical_NoRow(t *testing.T) {
+	entry, canonical := shadowLayout(t, "opencode 1.19.6", "opencode 1.0.0")
+	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+	execCalls := shadowSeams(t, entry, home, "opencode 1.0.0")
+
+	it := shadowItem(model.StatusOK, "1.19.6")
+	applyOpenCodeShadow(t.Context(), []*model.Item{it})
+
+	if it.Status != model.StatusOK || it.Log != "" {
+		t.Fatalf("older canonical must stay silent: %+v", it)
+	}
+	if got := execCalls(); len(got) != 1 {
+		t.Fatalf("expected one probe (files differ), got %v", got)
+	}
+}
+
+func TestOpenCodeShadow_EqualVersions_NoRow(t *testing.T) {
+	entry, canonical := shadowLayout(t, "opencode 1.19.6", "opencode 1.19.6")
+	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+	execCalls := shadowSeams(t, entry, home, "opencode 1.19.6")
+
+	it := shadowItem(model.StatusOK, "1.19.6")
+	applyOpenCodeShadow(t.Context(), []*model.Item{it})
+
+	if it.Status != model.StatusOK || it.Log != "" {
+		t.Fatalf("equal versions must stay silent: %+v", it)
+	}
+	if got := execCalls(); len(got) != 1 {
+		t.Fatalf("expected one probe (files differ), got %v", got)
+	}
+}
+
+func TestOpenCodeShadow_UnknownVersions_NoRow(t *testing.T) {
+	for _, tc := range []struct{ entryVersion, canonicalVersion string }{
+		{"opencode what?", "opencode 2.4.2"},   // unknown on the item side
+		{"opencode 1.19.6", "opencode banana"}, // unknown on the canonical side
+	} {
+		t.Run(tc.canonicalVersion+" vs "+tc.entryVersion, func(t *testing.T) {
+			entry, canonical := shadowLayout(t, tc.entryVersion, tc.canonicalVersion)
+			home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+			execCalls := shadowSeams(t, entry, home, tc.canonicalVersion)
+
+			it := shadowItem(model.StatusOK, "not-a-version")
+			if tc.entryVersion == "opencode 1.19.6" {
+				it = shadowItem(model.StatusOK, "1.19.6")
+			}
+			applyOpenCodeShadow(t.Context(), []*model.Item{it})
+
+			if it.Status != model.StatusOK || it.Log != "" {
+				t.Fatalf("unknown format on either side must stay silent: %+v", it)
+			}
+			if got := execCalls(); len(got) != 1 {
+				t.Fatalf("expected one probe (files differ), got %v", got)
+			}
+		})
+	}
+}
+
+func TestOpenCodeShadow_CanonicalMissing_NoRowNoProbe(t *testing.T) {
+	entry, canonical := shadowLayout(t, "opencode 1.19.6", "")
+	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+	execCalls := shadowSeams(t, entry, home, "")
+
+	it := shadowItem(model.StatusOK, "1.19.6")
+	applyOpenCodeShadow(t.Context(), []*model.Item{it})
+
+	if it.Status != model.StatusOK || it.Log != "" {
+		t.Fatalf("missing canonical file must stay silent: %+v", it)
+	}
+	if got := execCalls(); len(got) != 0 {
+		t.Fatalf("no probe expected, got %v", got)
+	}
+}
+
+func TestOpenCodeShadow_PathEntryMissing_NoRowNoProbe(t *testing.T) {
+	_, canonical := shadowLayout(t, "", "opencode 2.4.2")
+	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+	missing := filepath.Join(t.TempDir(), "opencode")
+	execCalls := shadowSeams(t, missing, home, "opencode 2.4.2")
+
+	it := shadowItem(model.StatusOK, "1.19.6")
+	applyOpenCodeShadow(t.Context(), []*model.Item{it})
+
+	if it.Status != model.StatusOK || it.Log != "" {
+		t.Fatalf("missing PATH entry must stay silent: %+v", it)
+	}
+	if got := execCalls(); len(got) != 0 {
+		t.Fatalf("no probe expected, got %v", got)
+	}
+}
+
+func TestOpenCodeShadow_WinningStatusesUntouchedUnprobed(t *testing.T) {
+	entry, canonical := shadowLayout(t, "opencode 1.19.6", "opencode 2.4.2")
+	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+	execCalls := shadowSeams(t, entry, home, "opencode 2.4.2")
+
+	for _, tc := range []struct {
+		status model.Status
+		want   model.Status
+	}{
+		{model.StatusOutdated, model.StatusOutdated},
+		{model.StatusError, model.StatusError},
+		{model.StatusUnverified, model.StatusUnverified},
+	} {
+		it := shadowItem(tc.status, "1.19.6")
+		applyOpenCodeShadow(t.Context(), []*model.Item{it})
+		if it.Status != tc.want || it.Log != "" {
+			t.Fatalf("status %v must win untouched, got %+v", tc.status, it)
+		}
+	}
+	if got := execCalls(); len(got) != 0 {
+		t.Fatalf("winning statuses must never be probed, got %v", got)
+	}
+}
+
+func TestOpenCodeShadow_NoOpenCodeItemIsNoop(t *testing.T) {
+	entry, canonical := shadowLayout(t, "opencode 1.19.6", "opencode 2.4.2")
+	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+	execCalls := shadowSeams(t, entry, home, "opencode 2.4.2")
+
+	other := shadowItem(model.StatusOK, "1.19.6")
+	other.Name = "Claude Code"
+	applyOpenCodeShadow(t.Context(), []*model.Item{other, nil})
+
+	if other.Status != model.StatusOK {
+		t.Fatalf("other agents untouched: %+v", other)
+	}
+	if got := execCalls(); len(got) != 0 {
+		t.Fatalf("no probe expected, got %v", got)
+	}
+}
