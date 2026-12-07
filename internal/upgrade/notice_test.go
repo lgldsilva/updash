@@ -8,38 +8,39 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
+// clearNoticeEnv makes an unsuppressed case hermetic: a shell that exports
+// UPDASH_SKIP_AUTO_UPGRADE=1 or UPDASH_JUST_UPGRADED=1 must not silence the
+// notice under test (same convention as TestShouldAutoUpgradeVariants).
+func clearNoticeEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv(envSkipAutoUpgrade, "")
+	t.Setenv(envJustUpgraded, "")
+}
+
 // stubResolver replaces the package resolver seam for one test and restores
 // the previous value afterwards. It returns a counter of resolver invocations.
-func stubResolver(t *testing.T, fn func(context.Context, Config, string) (string, bool, error)) *int32Counter {
+func stubResolver(t *testing.T, fn func(context.Context, Config, string) (string, bool, error)) *callCounter {
 	t.Helper()
 	prev := resolveLatestRelease
 	resolveLatestRelease = fn
 	t.Cleanup(func() { resolveLatestRelease = prev })
-	return &int32Counter{}
+	return &callCounter{}
 }
 
-// int32Counter is a tiny atomic counter so resolver stubs can prove they were
+// callCounter is an atomic counter so resolver stubs can prove they were
 // (or were never) invoked.
-type int32Counter struct {
-	mu    sync.Mutex
-	calls int
+type callCounter struct {
+	calls atomic.Int32
 }
 
-func (c *int32Counter) add() {
-	c.mu.Lock()
-	c.calls++
-	c.mu.Unlock()
-}
+func (c *callCounter) add() { c.calls.Add(1) }
 
-func (c *int32Counter) value() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.calls
-}
+func (c *callCounter) value() int32 { return c.calls.Load() }
 
 // ── Decision matrix ───────────────────────────────────────────────────────
 
@@ -75,41 +76,50 @@ func TestReleaseNoticeDecisionMatrix(t *testing.T) {
 		{"UPDASH_SKIP_AUTO_UPGRADE=1", false, false, [2]string{envSkipAutoUpgrade, "1"}},
 		{"UPDASH_JUST_UPGRADED=1", false, false, [2]string{envJustUpgraded, "1"}},
 	}
-	wantLine := "updash 0.0.1 → v0.19.2 available — run `updash upgrade`\n"
 
 	for _, m := range modes {
 		for _, s := range suppressors {
 			t.Run(m.name+"/"+s.name, func(t *testing.T) {
-				if s.envKV[0] != "" {
-					t.Setenv(s.envKV[0], s.envKV[1])
-				}
-				var callsPtr *int32Counter
-				callsPtr = stubResolver(t, func(context.Context, Config, string) (string, bool, error) {
-					callsPtr.add()
-					return "v0.19.2", true, nil
-				})
-				n := StartReleaseNotice(context.Background(), m.name, s.json, s.skip, "0.0.1")
-
-				startWanted := m.notice && s.name == "none"
-				if startWanted != (n != nil) {
-					t.Fatalf("mode %s suppressor %s: started = %v, want %v", m.name, s.name, n != nil, startWanted)
-				}
-				if n == nil {
-					if got := callsPtr.value(); got != 0 {
-						t.Fatalf("mode %s suppressor %s: resolver invoked %d time(s) despite suppression", m.name, s.name, got)
-					}
-					return
-				}
-				var buf bytes.Buffer
-				n.Finish(&buf)
-				if buf.String() != wantLine {
-					t.Fatalf("mode %s: line = %q, want %q", m.name, buf.String(), wantLine)
-				}
-				if got := callsPtr.value(); got != 1 {
-					t.Fatalf("mode %s: resolver invoked %d time(s), want 1", m.name, got)
-				}
+				runDecisionCase(t, m.name, m.notice, s.name, s.json, s.skip, s.envKV)
 			})
 		}
+	}
+}
+
+// runDecisionCase drives one (mode, suppressor) combination: the notice must
+// start exactly when the mode prints one and the "none" suppressor applies,
+// and a suppressed notice must never invoke the resolver.
+func runDecisionCase(t *testing.T, mode string, noticeWanted bool, suppressor string, jsonMode, skip bool, envKV [2]string) {
+	t.Helper()
+	if envKV[0] != "" {
+		t.Setenv(envKV[0], envKV[1])
+	} else {
+		clearNoticeEnv(t)
+	}
+	var callsPtr *callCounter
+	callsPtr = stubResolver(t, func(context.Context, Config, string) (string, bool, error) {
+		callsPtr.add()
+		return "v0.19.2", true, nil
+	})
+	n := StartReleaseNotice(context.Background(), mode, jsonMode, skip, "0.0.1")
+
+	startWanted := noticeWanted && suppressor == "none"
+	if startWanted != (n != nil) {
+		t.Fatalf("mode %s suppressor %s: started = %v, want %v", mode, suppressor, n != nil, startWanted)
+	}
+	if n == nil {
+		if got := callsPtr.value(); got != 0 {
+			t.Fatalf("mode %s suppressor %s: resolver invoked %d time(s) despite suppression", mode, suppressor, got)
+		}
+		return
+	}
+	var buf bytes.Buffer
+	n.Finish(&buf)
+	if want := "updash 0.0.1 → v0.19.2 available — run `updash upgrade`\n"; buf.String() != want {
+		t.Fatalf("mode %s: line = %q, want %q", mode, buf.String(), want)
+	}
+	if got := callsPtr.value(); got != 1 {
+		t.Fatalf("mode %s: resolver invoked %d time(s), want 1", mode, got)
 	}
 }
 
@@ -140,6 +150,7 @@ func TestFinishSilent(t *testing.T) {
 		{"empty tag", "", true, nil, "0.0.1"},
 	}
 	for _, tc := range cases {
+		clearNoticeEnv(t)
 		stubResolver(t, func(context.Context, Config, string) (string, bool, error) {
 			return tc.latest, tc.avail, tc.err
 		})
@@ -167,6 +178,7 @@ func TestFinishNil(t *testing.T) {
 // the run — Finish returns within ~1 s, the resolver's context is cancelled
 // and its goroutine exits.
 func TestFinishAbandonsStalledCheck(t *testing.T) {
+	clearNoticeEnv(t)
 	started := make(chan struct{})
 	released := make(chan struct{})
 	var wg sync.WaitGroup
@@ -200,20 +212,48 @@ func TestFinishAbandonsStalledCheck(t *testing.T) {
 	wg.Wait() // -race verifies the goroutine really exited
 }
 
-// ── isNewer path (through the real Check, hermetic httptest server) ───────
+// ── Real Check wiring and the isNewer path (hermetic httptest server) ──────
+
+// noticeAPIServer returns an httptest server answering /releases/latest with
+// the given tag, and points UPDASH_UPDATE_API at it.
+func noticeAPIServer(t *testing.T, tag string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases/latest", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"tag_name":"` + tag + `"}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	t.Setenv("UPDASH_UPDATE_API", srv.URL)
+	stubResolver(t, Check) // the real resolver, against the local server
+}
+
+// TestFinishPrintsExactLineThroughRealCheck pins the full wiring —
+// StartReleaseNotice → real Check → isNewer → tag guard → Finish — that the
+// live smoke exercises: a parseable, older current version against an API
+// answering with a higher tag prints exactly one line.
+func TestFinishPrintsExactLineThroughRealCheck(t *testing.T) {
+	clearNoticeEnv(t)
+	noticeAPIServer(t, "v9.9.9")
+
+	n := StartReleaseNotice(context.Background(), "check", false, false, "0.0.1")
+	if n == nil {
+		t.Fatal("notice unexpectedly suppressed")
+	}
+	var buf bytes.Buffer
+	n.Finish(&buf)
+	want := "updash 0.0.1 → v9.9.9 available — run `updash upgrade`\n"
+	if buf.String() != want {
+		t.Fatalf("stderr = %q, want %q", buf.String(), want)
+	}
+}
 
 // TestFinishDevBuildNeverNotices: Check's isNewer returns false for an
 // unparseable current version, so a dev build gets no notice even when the
 // API answers with a higher tag.
 func TestFinishDevBuildNeverNotices(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/releases/latest", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"tag_name":"v9.9.9"}`))
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	t.Setenv("UPDASH_UPDATE_API", srv.URL)
-	stubResolver(t, Check) // the real resolver, against the local server
+	clearNoticeEnv(t)
+	noticeAPIServer(t, "v9.9.9")
 
 	for _, current := range []string{"dev", ""} {
 		n := StartReleaseNotice(context.Background(), "check", false, false, current)
@@ -228,26 +268,31 @@ func TestFinishDevBuildNeverNotices(t *testing.T) {
 	}
 }
 
-// TestFinishDirtyDescribeNeverNotices: a dirty git-describe current version
-// parses to its base (1.2.3), which is above the real latest release, so
-// isNewer is false and the notice stays silent.
-func TestFinishDirtyDescribeNeverNotices(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/releases/latest", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"tag_name":"v0.19.2"}`))
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	t.Setenv("UPDASH_UPDATE_API", srv.URL)
-	stubResolver(t, Check)
+// TestFinishCurrentVsLatest pins the isNewer semantics for git-describe style
+// current versions: parseTag keeps only the numeric base, so the dirty
+// describe is silent only when that base is newer than the latest release.
+func TestFinishCurrentVsLatest(t *testing.T) {
+	clearNoticeEnv(t)
+	noticeAPIServer(t, "v0.19.2")
 
-	n := StartReleaseNotice(context.Background(), "check", false, false, "1.2.3-5-gabc")
-	if n == nil {
-		t.Fatal("notice unexpectedly suppressed")
+	cases := []struct {
+		current string
+		want    string // exact stderr; empty = silence
+	}{
+		// Base 1.2.3 is above the latest release: never a (downgrade) notice.
+		{"1.2.3-5-gabc", ""},
+		// Base 0.19.0 is below v0.19.2: the describe parses, so the notice prints.
+		{"0.19.0-3-gabc", "updash 0.19.0-3-gabc → v0.19.2 available — run `updash upgrade`\n"},
 	}
-	var buf bytes.Buffer
-	n.Finish(&buf)
-	if buf.Len() != 0 {
-		t.Fatalf("stderr = %q, want silence", buf.String())
+	for _, tc := range cases {
+		n := StartReleaseNotice(context.Background(), "check", false, false, tc.current)
+		if n == nil {
+			t.Fatalf("current %q: notice unexpectedly suppressed", tc.current)
+		}
+		var buf bytes.Buffer
+		n.Finish(&buf)
+		if buf.String() != tc.want {
+			t.Fatalf("current %q: stderr = %q, want %q", tc.current, buf.String(), tc.want)
+		}
 	}
 }

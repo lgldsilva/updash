@@ -111,8 +111,12 @@ updash 0.19.1 → v0.19.2 available — run `updash upgrade`
 The check is suppressed **before any network call** by `--json`,
 `--skip-auto-upgrade`, `UPDASH_SKIP_AUTO_UPGRADE=1` or
 `UPDASH_JUST_UPGRADED=1`. The end-of-run wait is capped at 1 s; network
-errors and timeouts stay silent. A dev/snapshot build (unparseable version)
-never gets a notice. Known cost: each such run spends one unauthenticated
+errors and timeouts stay silent. A dev/snapshot build whose version does not
+parse (`dev`) never gets a notice; a dirty git-describe build is compared by
+its numeric base, so it notices exactly when that base is older than the
+latest release. A misconfigured `UPDASH_TLS_CA_CERT` may add its existing
+"custom CA file contains no certificates" warning line to stderr (and then no
+notice follows). Known cost: each such run spends one unauthenticated
 GitHub API request (rate limit 60/h per IP) — cron users past the limit just
 get silence.
 
@@ -163,12 +167,14 @@ inconclusive scan cannot honestly answer "is anything pending?". When `--json`
 is used, the report is written to stdout **before** the non-zero exit, so
 automation always gets a parseable document.
 
-Headless stdout is byte-identical to the base behaviour: the end-of-run
+Headless stdout is byte-identical to the base behaviour (except the reworded
+`--skip-auto-upgrade` help line): the end-of-run
 release notice (see [Headless release notice](#headless-release-notice)) goes
 to **stderr** only, and `--json` suppresses it entirely, so `--check --json`
 keeps its stdout document and its stderr unchanged. A non-JSON headless run
 (`--check`, `--update`, `--clean`, `--all`) may add at most one stderr notice
-line; exit codes never change because of it.
+line (plus the existing `UPDASH_TLS_CA_CERT` warning line when that variable
+is misconfigured); exit codes never change because of either.
 
 Mutable modes (`--update`, `--clean`, `--all`) act on conclusive items and
 skip inconclusive ones visibly: each skipped problem is listed as `⊘` with its
