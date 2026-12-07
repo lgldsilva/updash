@@ -266,3 +266,34 @@ func TestOpenCodeShadow_NoOpenCodeItemIsNoop(t *testing.T) {
 		t.Fatalf("no probe expected, got %v", got)
 	}
 }
+
+// The post-pass target is the catalog entry whose binary is opencode, not a
+// literal display name: the item name is taken from the catalog here, so a
+// catalog rename cannot silently disable the pass (and this test keeps
+// passing).
+func TestOpenCodeShadow_TargetFollowsCatalogEntry(t *testing.T) {
+	var catalogName string
+	for _, a := range agentCatalog() {
+		if a.binary == binOpenCode {
+			catalogName = a.name
+		}
+	}
+	if catalogName == "" {
+		t.Fatal("no catalog entry with the opencode binary")
+	}
+
+	entry, canonical := shadowLayout(t, "opencode 1.19.6", "opencode 2.4.2")
+	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+	execCalls := shadowSeams(t, entry, home, "opencode 2.4.2")
+
+	it := shadowItem(model.StatusOK, "1.19.6")
+	it.Name = catalogName
+	applyOpenCodeShadow(t.Context(), []*model.Item{it})
+
+	if it.Status != model.StatusInfo || it.Log != shadowLog(entry) {
+		t.Fatalf("the catalog item must still be shadowed: %+v", it)
+	}
+	if got := execCalls(); len(got) != 1 {
+		t.Fatalf("expected one probe, got %v", got)
+	}
+}

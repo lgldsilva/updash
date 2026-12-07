@@ -12,12 +12,6 @@ import (
 // temp layouts, so the default stays os.Stat.
 var openCodeStat = os.Stat
 
-const (
-	// nameOpenCodeAgent is the agent-catalog item the shadow post-pass looks
-	// for (the catalog entry in agents.go uses the same literal).
-	nameOpenCodeAgent = "OpenCode"
-)
-
 // shadow status gate. An outdated/error/unverified item already carries a
 // stronger conclusion than the shadow fact, so it wins without any probe.
 func shadowCheckAllowed(st model.Status) bool {
@@ -98,9 +92,14 @@ func classifyOpenCodeShadow(ctx context.Context, it *model.Item) string {
 // after the registry pass: that pass turns a StatusInfo item back to OK when
 // latest == current, which would overwrite an inline shadow row. The pass
 // never upgrades: the item stays informational and out of every update plan.
+//
+// The target item is matched through the catalog entry whose binary is
+// opencode — not a literal display name — so a catalog rename cannot
+// silently disable the pass (the row is the same item, whatever it is
+// called).
 func applyOpenCodeShadow(ctx context.Context, items []*model.Item) {
 	for _, it := range items {
-		if it == nil || it.Name != nameOpenCodeAgent {
+		if it == nil || !isCatalogOpenCodeItem(it.Name) {
 			continue
 		}
 		if log := classifyOpenCodeShadow(ctx, it); log != "" {
@@ -109,4 +108,15 @@ func applyOpenCodeShadow(ctx context.Context, items []*model.Item) {
 		}
 		return
 	}
+}
+
+// isCatalogOpenCodeItem reports whether name is the display name of the
+// agent-catalog entry whose binary is opencode.
+func isCatalogOpenCodeItem(name string) bool {
+	for _, a := range agentCatalog() {
+		if a.binary == binOpenCode {
+			return a.name == name
+		}
+	}
+	return false
 }
