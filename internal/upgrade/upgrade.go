@@ -37,6 +37,9 @@ const (
 	pathSeparator    = "/"
 	// maxRedirects bounds the redirect chain a release download may follow.
 	maxRedirects = 5
+	// clientTimeout is the http.Client timeout shared by the self-update
+	// client and the bounded scanner-probe clients.
+	clientTimeout = 120 * time.Second
 )
 
 // Transfer/decompression budgets. A release archive for a single Go CLI is a
@@ -709,25 +712,7 @@ func isHTTP404(err error) bool {
 }
 
 func httpClient(cfg Config) *http.Client {
-	return &http.Client{
-		Timeout:       120 * time.Second,
-		Transport:     &http.Transport{TLSClientConfig: tlsConfigFor(cfg)},
-		CheckRedirect: checkRedirect,
-	}
-}
-
-// checkRedirect keeps a release download on a verified transport: bounded hop
-// count, and never a downgrade from https to a plaintext scheme (which would
-// expose the artifact and any Authorization header to a network attacker).
-func checkRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) >= maxRedirects {
-		return fmt.Errorf("stopped after %d redirects", maxRedirects)
-	}
-	prev := via[len(via)-1]
-	if prev.URL.Scheme == "https" && req.URL.Scheme != "https" {
-		return fmt.Errorf("refusing redirect from https to %s", req.URL.Scheme)
-	}
-	return nil
+	return BoundedClient(cfg, maxRedirects)
 }
 
 // tlsConfigFor builds TLS settings (TLS 1.2+). Self-signed hosts use CAFile
