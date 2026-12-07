@@ -98,6 +98,8 @@ keeps ownership of updates, signatures, and rollback.
 | `UPDASH_ALLOW_SELF_UPDATE` | `1` overrides the package-manager ownership guard |
 | `UPDASH_SKIP_AUTO_UPGRADE` | `1` disables the startup upgrade check and the end-of-run release notice |
 | `UPDASH_AUR_RPC` | AUR RPC v5 base URL (default `https://aur.archlinux.org/rpc/v5`) |
+| `UPDASH_AUR_UPSTREAM` | `0`/`off`/`false`/`no` disables the upstream GitHub release check for AUR packages |
+| `UPDASH_GITHUB_BASE` | GitHub base for the upstream release check (default `https://github.com`) |
 
 ### Headless release notice
 
