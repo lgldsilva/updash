@@ -34,15 +34,23 @@ func shadowAuditEnabled() bool {
 }
 
 // shadowAuditDirs returns the PATH entries that precede the reference dir,
-// in PATH order. When the reference dir is absent from PATH or is its first
-// entry the list is empty: no audit, no row, no error.
+// in PATH order. Relative entries are skipped: pacman -Qo on a cwd-relative
+// path would query whatever the run's cwd happens to be, and a relative dir
+// can never be audited against an absolute /usr/bin. When the reference dir
+// is absent from PATH or is its first entry the list is empty: no audit, no
+// row, no error.
 func shadowAuditDirs() []string {
 	entries := filepath.SplitList(os.Getenv("PATH"))
-	for i, dir := range entries {
-		entries[i] = filepath.Clean(dir)
-		if entries[i] == shadowAuditSystemBin {
-			return entries[:i]
+	var out []string
+	for _, dir := range entries {
+		dir = filepath.Clean(dir)
+		if !filepath.IsAbs(dir) {
+			continue
 		}
+		if dir == shadowAuditSystemBin {
+			return out
+		}
+		out = append(out, dir)
 	}
 	return nil
 }

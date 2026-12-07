@@ -207,6 +207,25 @@ func TestShadowAuditDirs(t *testing.T) {
 			t.Fatalf("expected no audit on empty PATH, got %v", got)
 		}
 	})
+
+	// Relative PATH entries are not made absolute: pacman -Qo on a
+	// cwd-relative path would query whatever the run's cwd happens to be,
+	// so the audit simply skips them.
+	t.Run("relative entries skipped", func(t *testing.T) {
+		abs := filepath.Join(filepath.Dir(refDir), "abs")
+		t.Setenv("PATH", clean(".", "bin", "../rel", abs, refDir))
+		got := shadowAuditDirs()
+		if len(got) != 1 || got[0] != abs {
+			t.Fatalf("shadowAuditDirs() = %v, want [%s] (relative entries skipped)", got, abs)
+		}
+	})
+
+	t.Run("all relative before the reference dir", func(t *testing.T) {
+		t.Setenv("PATH", clean(".", "bin", refDir))
+		if got := shadowAuditDirs(); len(got) != 0 {
+			t.Fatalf("relative entries must be skipped, got %v", got)
+		}
+	})
 }
 
 // --- candidate selection ----------------------------------------------------
