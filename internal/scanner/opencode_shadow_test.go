@@ -403,3 +403,96 @@ func exitErrorWithStderr(t *testing.T, stderr string) error {
 	}
 	return exitErr
 }
+
+// Scan-level pin of the post-pass position: applyOpenCodeShadow runs last
+// in AgentSource.Scan, after the registry pass — that pass turns a
+// StatusInfo item back to OK when latest == current, and the shadow row
+// must survive it. Everything runs on seams; the PATH fixture file is only
+// there for the real exec.LookPath (the exec mock answers the probes).
+func TestAgentScan_shadowPostPassSurvivesRegistryOK(t *testing.T) {
+	binDir := t.TempDir()
+	entry := filepath.Join(binDir, binOpenCode)
+	// A real executable file so exec.LookPath finds it; the exec mock, not
+	// this file, answers the probes.
+	writeShadowScript(t, entry, "")
+
+	// The fake install: the canonical file is newer than the PATH entry.
+	// npm view answers latest == current, so the registry pass upgrades the
+	// probe-only Info to OK before the shadow post-pass runs.
+	entryVersion, canonicalVersion := "opencode 1.19.6", "opencode 2.4.2"
+	setMock(binOpenCode, []string{flagVersion}, entryVersion+"\n", nil)
+	setMock(binNpm, []string{"ls", flagGlobal, flagJSON, "--depth=0"}, "", errors.New("npm ls failed"))
+	setMock(binNpm, []string{"view", OpenCodePackageV1, "version"}, entryVersion+"\n", nil)
+
+	_, canonical := shadowLayout(t, entryVersion, canonicalVersion)
+	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+	execCalls := shadowSeams(t, entry, home, canonicalVersion)
+	// The strict shadow mock refuses the PATH entry's own probe and the npm
+	// calls; delegate those to the shared mock and keep the canonical probe
+	// recorded.
+	base := execCommand
+	execCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == binNpm || (name == binOpenCode && len(args) == 1 && args[0] == flagVersion) {
+			return mockExecCommand(ctx, name, args...)
+		}
+		return base(ctx, name, args...)
+	}
+	t.Setenv("PATH", binDir)
+
+	items, err := (&AgentSource{}).Scan(t.Context(), model.PlatformInfo{HasNpm: true})
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected exactly the OpenCode item, got %+v", items)
+	}
+	it := items[0]
+	// The registry answered latest == current, so the registry pass turns
+	// the probe-only Info into OK; the shadow post-pass must still win.
+	if it.Status != model.StatusInfo {
+		t.Fatalf("status = %v, want info (the shadow post-pass must run last)", it.Status)
+	}
+	if it.Log != shadowLog(entry) {
+		t.Fatalf("log = %q, want the shadow row", it.Log)
+	}
+	calls := execCalls()
+	if len(calls) != 1 || !strings.HasSuffix(calls[0], " --version") {
+		t.Fatalf("expected exactly the canonical probe, got %v", calls)
+	}
+}
+
+// The hard-link layout: EvalSymlinks strings differ but os.SameFile is
+// true, so it is one install — no row, no probe.
+func TestOpenCodeShadow_HardLinkIsSameInstall(t *testing.T) {
+	entry, canonical := shadowLayout(t, "opencode 1.19.6", "opencode 2.4.2")
+	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+	if err := os.Remove(entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(canonical, entry); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	// Sanity: the pre-condition this test pins (strings differ, inode equal).
+	resEntry, err1 := filepath.EvalSymlinks(entry)
+	resCanonical, err2 := filepath.EvalSymlinks(canonical)
+	if err1 != nil || err2 != nil || resEntry == resCanonical {
+		t.Fatalf("fixture precondition: resolved paths must differ, got %q vs %q", resEntry, resCanonical)
+	}
+	stEntry, statEntry := os.Stat(entry)
+	stCanonical, statCanonical := os.Stat(canonical)
+	if statEntry != nil || statCanonical != nil || !os.SameFile(stEntry, stCanonical) {
+		t.Fatal("fixture precondition: hard link must stat as the same file")
+	}
+
+	execCalls := shadowSeams(t, entry, home, "opencode 2.4.2")
+
+	it := shadowItem(model.StatusOK, "1.19.6")
+	applyOpenCodeShadow(t.Context(), []*model.Item{it})
+
+	if it.Status != model.StatusOK || it.Log != "" {
+		t.Fatalf("a hard link is one install and must stay silent: %+v", it)
+	}
+	if got := execCalls(); len(got) != 0 {
+		t.Fatalf("no probe expected, got %v", got)
+	}
+}
