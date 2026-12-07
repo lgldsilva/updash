@@ -510,7 +510,7 @@ Options (CLI modes):
 Docker cleanup age defaults to 336h (14d). Override with UPDASH_DOCKER_IMAGE_MAX_AGE,
 UPDASH_DOCKER_BUILDER_MAX_AGE, UPDASH_DOCKER_CONTAINER_MAX_AGE (e.g. 168h for 7d).
 Builder prune: UPDASH_DOCKER_BUILDER_MODE=age|all (CI/homelab: use all — age often
-reclaims 0B on active build caches). See --env-defaults for the full list.
+reclaims 0B on active build caches). See README for the update-check variables.
 Update checks: UPDASH_AUR_RPC, UPDASH_AUR_UPSTREAM, UPDASH_GITHUB_BASE (AUR freshness probes).
 UPDASH_SHADOW_AUDIT=1 adds an opt-in audit of unmanaged PATH entries shadowing
 pacman-owned binaries (informational rows only; nothing is executed).

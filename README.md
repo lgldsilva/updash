@@ -305,9 +305,10 @@ Coverage gate packages (`≥90%`): `model`, `config`, `sizefmt`, `cli`, `retenti
 I/O packages (`scanner`, `tui`, `cleaner`, `updater`, `elevate`, `platform`) are race-tested without the 90% floor.
 
 Tests that touch the real network are gated behind `UPDASH_LIVE=1` and skipped
-otherwise (e.g. `TestAURInfoLive` in `internal/scanner`, which queries the real
-AUR RPC v5 `info` endpoint); the default suite stays hermetic behind strict
-exec/HTTP mocks.
+otherwise: `TestAURInfoLive` (the real AUR RPC v5 `info` endpoint) and
+`TestAURUpstreamLive` (the real GitHub `/releases/latest` redirect), both in
+`internal/scanner`; the default suite stays hermetic behind strict exec/HTTP
+mocks.
 
 Architecture notes: see [AGENTS.md](./AGENTS.md). CI: [`.github/workflows/`](./.github/workflows/).
 
