@@ -395,11 +395,19 @@ func TestFetchAURUpstream_perRequestTimeout(t *testing.T) {
 // packages get rows, later ones silently none (and their timeout errors
 // never arm fast-fail).
 func TestFetchAURUpstream_partialCoverageOnBudgetExpiry(t *testing.T) {
-	const n = 8
+	// Exactly releaseProbeConcurrency packages, so probeBounded's semaphore
+	// never queues: with more packages than slots, the fast package could
+	// lose the slot race and only start after the stalled probes returned
+	// at budget expiry — its ctx check then skips it and the test fails
+	// nondeterministically (~10% of -race runs at 150 ms, still ~20% at
+	// 600 ms). With one package per slot every probe starts immediately:
+	// pkg00 rows, the others time out with the shared budget — the
+	// partial-coverage behavior under test.
+	const n = releaseProbeConcurrency
 	results, foreign := upstreamFixture(n)
 	results[0].URL = "https://github.com/owner/pkg00" // its own repo, so the mock can tell it apart
 	origDeadline := aurFreshnessDeadline
-	aurFreshnessDeadline = 150 * time.Millisecond
+	aurFreshnessDeadline = 300 * time.Millisecond
 	t.Cleanup(func() { aurFreshnessDeadline = origDeadline })
 
 	calls := withAURHead(t, func(ctx context.Context, rawURL string) (string, int, error) {
@@ -421,11 +429,10 @@ func TestFetchAURUpstream_partialCoverageOnBudgetExpiry(t *testing.T) {
 	if len(items) != 1 || items[0].Name != "pkg00" {
 		t.Fatalf("only the fast package may get a row, got %+v", items)
 	}
-	// The stalled in-flight probes are requested once; workers whose slot
-	// only frees after the ctx expired are skipped by the ctx check — so
-	// the count sits between the fast package and the full fan-out.
-	if got := headCalls(calls); got < 1 || got > n {
-		t.Fatalf("partial coverage must keep the request count bounded, got %d calls", got)
+	// Every probe got a slot (no queueing), so each stalled probe is
+	// requested exactly once before the shared budget expires the phase.
+	if got := headCalls(calls); got != n {
+		t.Fatalf("expected %d probe requests, got %d", n, got)
 	}
 }
 
