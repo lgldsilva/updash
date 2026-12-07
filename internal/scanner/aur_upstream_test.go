@@ -2,9 +2,12 @@ package scanner
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -150,6 +153,15 @@ func TestClassifyNetworkDown(t *testing.T) {
 		errors.New("Get \"https://github.com/x\": dial tcp 1.2.3.4:443: connect: connection refused"),
 		errors.New("tls: failed to verify certificate"),
 		errors.New("x509: certificate signed by unknown authority"),
+		// Typed cases: errors.As must see through the wrapper chains the real
+		// client produces (url.Error, net.OpError, tls wrap).
+		&net.DNSError{Err: "no such host", Name: "github.com"},
+		&url.Error{Op: "Head", URL: "https://github.com/x", Err: &net.OpError{Op: "dial", Err: errors.New("connection refused")}},
+		&url.Error{Op: "Head", URL: "https://github.com/x", Err: &net.DNSError{Err: "no such host", Name: "github.com"}},
+		&url.Error{Op: "Head", URL: "https://github.com/x", Err: &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}},
+		&tls.CertificateVerificationError{Err: x509.CertificateInvalidError{Reason: x509.Expired}},
+		x509.CertificateInvalidError{Reason: x509.Expired},
+		x509.HostnameError{Certificate: &x509.Certificate{DNSNames: []string{"example.com"}}, Host: "github.com"},
 	}
 	for _, err := range down {
 		if !classifyNetworkDown(err) {
@@ -163,6 +175,10 @@ func TestClassifyNetworkDown(t *testing.T) {
 		errors.New("HEAD https://github.com/x: context deadline exceeded (Client.Timeout exceeded while awaiting headers)"),
 		errors.New("HEAD https://github.com/x: stopped after 3 redirects"),
 		errors.New("no AUR http client installed"),
+		// A non-dial OpError (read/write/reset) is not a connect failure: the
+		// miss only costs extra probes inside the 6 s budget.
+		&net.OpError{Op: "read", Err: errors.New("connection reset by peer")},
+		&url.Error{Op: "Head", URL: "https://github.com/x", Err: errors.New("HEAD https://github.com/x: stopped after 3 redirects")},
 	}
 	for _, err := range notDown {
 		if classifyNetworkDown(err) {

@@ -127,17 +127,36 @@ func classifyNetworkDown(err error) bool {
 	if errors.As(err, &opErr) && opErr.Op == "dial" {
 		return true
 	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
 	var tlsErr *tls.CertificateVerificationError
 	if errors.As(err, &tlsErr) {
 		return true
 	}
-	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "client.timeout") {
+	return containsNetworkDownMarker(err.Error())
+}
+
+// networkDownMarkers are the lowercase substrings of connect/DNS/TLS
+// failures the typed checks above can miss.
+var networkDownMarkers = []string{
+	"dial ", "connect: ", "no such host", "tls:", "x509:", "certificate",
+}
+
+// containsNetworkDownMarker applies the substring fallback; a per-request
+// client timeout is not a network-down signal and wins over the markers.
+func containsNetworkDownMarker(msg string) bool {
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "client.timeout") {
 		return false
 	}
-	return strings.Contains(msg, "dial ") || strings.Contains(msg, "connect: ") ||
-		strings.Contains(msg, "no such host") || strings.Contains(msg, "tls:") ||
-		strings.Contains(msg, "x509:") || strings.Contains(msg, "certificate")
+	for _, marker := range networkDownMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // upstreamCandidate is one foreign package worth a HEAD probe: it was
