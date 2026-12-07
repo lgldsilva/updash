@@ -109,26 +109,33 @@ func TestDownloadReleaseBinary_truncatedArchiveFailsChecksum(t *testing.T) {
 func TestCheckRedirect_rejectsHTTPSDowngrade(t *testing.T) {
 	from := mustRequest(t, "https://example.test/a")
 	to := mustRequest(t, "http://example.test/b")
-	if err := checkRedirect(to, []*http.Request{from}); err == nil {
-		t.Fatal("https -> http redirect must be refused")
+	for _, max := range []int{3, 5} {
+		if err := boundedCheckRedirect(max)(to, []*http.Request{from}); err == nil {
+			t.Fatalf("https -> http redirect must be refused (max=%d)", max)
+		}
 	}
 }
 
 func TestCheckRedirect_allowsHTTPSHop(t *testing.T) {
 	from := mustRequest(t, "https://example.test/a")
 	to := mustRequest(t, "https://cdn.example.test/b")
-	if err := checkRedirect(to, []*http.Request{from}); err != nil {
-		t.Fatalf("https -> https redirect must be allowed: %v", err)
+	for _, max := range []int{3, 5} {
+		if err := boundedCheckRedirect(max)(to, []*http.Request{from}); err != nil {
+			t.Fatalf("https -> https redirect must be allowed (max=%d): %v", max, err)
+		}
 	}
 }
 
 func TestCheckRedirect_boundsRedirectChain(t *testing.T) {
-	var via []*http.Request
-	for i := 0; i < maxRedirects; i++ {
-		via = append(via, mustRequest(t, "https://example.test/a"))
-	}
-	if err := checkRedirect(mustRequest(t, "https://example.test/b"), via); err == nil {
-		t.Fatalf("chain longer than %d hops must be refused", maxRedirects)
+	for _, max := range []int{3, 5} {
+		var via []*http.Request
+		for i := 0; i < max; i++ {
+			via = append(via, mustRequest(t, "https://example.test/a"))
+		}
+		check := boundedCheckRedirect(max)
+		if err := check(mustRequest(t, "https://example.test/b"), via); err == nil {
+			t.Fatalf("chain longer than %d hops must be refused", max)
+		}
 	}
 }
 

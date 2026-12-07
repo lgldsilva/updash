@@ -8,6 +8,7 @@ import (
 )
 
 func TestShouldAutoUpgrade(t *testing.T) {
+	clearNoticeEnv(t) // hermetic against a shell exporting either skip var
 	if !ShouldAutoUpgrade("v1.0.0", false) {
 		t.Fatal("expected auto upgrade enabled")
 	}

@@ -96,7 +96,35 @@ keeps ownership of updates, signatures, and rollback.
 | `UPDASH_UPDATE_TOKEN` | Token for a private releases host |
 | `UPDASH_TLS_CA_CERT` | Extra CA certificate for a self-signed host |
 | `UPDASH_ALLOW_SELF_UPDATE` | `1` overrides the package-manager ownership guard |
-| `UPDASH_SKIP_AUTO_UPGRADE` | `1` disables the startup upgrade check |
+| `UPDASH_SKIP_AUTO_UPGRADE` | `1` disables the startup upgrade check and the end-of-run release notice |
+| `UPDASH_AUR_RPC` | AUR RPC v5 base URL (default `https://aur.archlinux.org/rpc/v5`) |
+| `UPDASH_AUR_UPSTREAM` | `0`/`off`/`false`/`no` disables the upstream GitHub release check for AUR packages |
+| `UPDASH_GITHUB_BASE` | GitHub base for the upstream release check (default `https://github.com`) |
+| `UPDASH_SHADOW_AUDIT` | `1`/`true`/`on`/`yes` enables the opt-in PATH shadow audit: an unmanaged binary in a PATH directory before `/usr/bin` that hides a pacman-owned one gets an informational row (off by default; never executes the shadowing file) |
+
+### Headless release notice
+
+In the headless modes `--check`, `--update`, `--clean` and `--all`, updash
+checks the GitHub release API in the background while it runs. After the
+report is written, a newer release adds exactly one line to **stderr**:
+
+```sh
+updash 0.19.1 → v0.19.2 available — run `updash upgrade`
+```
+
+The check is suppressed **before any network call** by `--json`,
+`--skip-auto-upgrade`, `UPDASH_SKIP_AUTO_UPGRADE=1` or
+`UPDASH_JUST_UPGRADED=1`. The end-of-run wait is capped at 1 s; network
+errors and timeouts stay silent. A dev/snapshot build whose version does not
+parse as a version (dev, snapshot) never gets a notice at all — no network
+call is made; a dirty git-describe build is compared by
+its numeric base, so it notices exactly when that base is older than the
+latest release. A misconfigured `UPDASH_TLS_CA_CERT` may add its existing
+"custom CA file contains no certificates" warning line to stderr; the notice
+(if any) follows it — a CA file with no certificates falls back to the system
+pool, so the request still succeeds. Known cost: each such run spends one unauthenticated
+GitHub API request (rate limit 60/h per IP) — cron users past the limit just
+get silence.
 
 ## CLI
 
@@ -111,7 +139,7 @@ keeps ownership of updates, signatures, and rollback.
 | `--dry-run` | Print plan without executing |
 | `--strict` | Non-zero exit if anything remains outdated/cleanable |
 | `--skip-password` | Skip sudo-needing batches |
-| `--skip-auto-upgrade` | Skip release self-update on startup |
+| `--skip-auto-upgrade` | Skip release self-update on startup (also suppresses the end-of-run release notice) |
 | `--env-defaults` | Print effective `UPDASH_*` retention vars |
 | `--upgrade` | Self-update from latest release |
 
@@ -145,6 +173,15 @@ inconclusive scan cannot honestly answer "is anything pending?". When `--json`
 is used, the report is written to stdout **before** the non-zero exit, so
 automation always gets a parseable document.
 
+Headless stdout is byte-identical to the base behaviour (except the reworded
+`--skip-auto-upgrade` help line): the end-of-run
+release notice (see [Headless release notice](#headless-release-notice)) goes
+to **stderr** only, and `--json` suppresses it entirely, so `--check --json`
+keeps its stdout document and its stderr unchanged. A non-JSON headless run
+(`--check`, `--update`, `--clean`, `--all`) may add at most one stderr notice
+line (plus the existing `UPDASH_TLS_CA_CERT` warning line when that variable
+is misconfigured); exit codes never change because of either.
+
 Mutable modes (`--update`, `--clean`, `--all`) act on conclusive items and
 skip inconclusive ones visibly: each skipped problem is listed as `⊘` with its
 error, and the run exits `2` (precedence preserved). A single broken item
@@ -161,7 +198,7 @@ to inspect the culprits, or `--only <category>` to scope a run.
 | `outdated` | An update is available |
 | `error` | The check failed |
 | `unverified` | The source could not establish a trustworthy state — **skipped by mutation, listed visibly** |
-| `info` | Informational only; no affirmative freshness check was possible |
+| `info` | Informational: a shadowed install, an AUR flag or an upstream release ahead, or no affirmative freshness check was possible |
 
 `ok` is reserved for affirmative verification. Inventory-only sources (a
 package manager that can list what is installed but not what is current) report
@@ -175,7 +212,7 @@ with an absolute script path, so
 `.zshrc` and tmux auto-attach hooks are not loaded. Headless modes, including
 `--update`, skip the startup release self-upgrade/re-exec; `--skip-auto-upgrade`
 remains available as an explicit guard for modes that do perform the startup
-check.
+check, and also suppresses the end-of-run release notice.
 
 ### JSON check (automation)
 
@@ -266,6 +303,12 @@ make coverage      # full coverage report
 
 Coverage gate packages (`≥90%`): `model`, `config`, `sizefmt`, `cli`, `retention`, `upgrade`.
 I/O packages (`scanner`, `tui`, `cleaner`, `updater`, `elevate`, `platform`) are race-tested without the 90% floor.
+
+Tests that touch the real network are gated behind `UPDASH_LIVE=1` and skipped
+otherwise: `TestAURInfoLive` (the real AUR RPC v5 `info` endpoint) and
+`TestAURUpstreamLive` (the real GitHub `/releases/latest` redirect), both in
+`internal/scanner`; the default suite stays hermetic behind strict exec/HTTP
+mocks.
 
 Architecture notes: see [AGENTS.md](./AGENTS.md). CI: [`.github/workflows/`](./.github/workflows/).
 

@@ -228,6 +228,7 @@ func TestIsHTTP404(t *testing.T) {
 }
 
 func TestShouldAutoUpgradeVariants(t *testing.T) {
+	clearNoticeEnv(t) // hermetic against a shell exporting either skip var
 	if ShouldAutoUpgrade("1.0.0", true) {
 		t.Fatal("skipFlag=true should not auto-upgrade")
 	}
@@ -1296,6 +1297,7 @@ func TestIsNewer(t *testing.T) {
 }
 
 func TestShouldAutoUpgrade_JustUpgradedGuard(t *testing.T) {
+	clearNoticeEnv(t) // hermetic against a shell exporting either skip var
 	t.Setenv("UPDASH_JUST_UPGRADED", "1")
 	if ShouldAutoUpgrade("1.0.0", false) {
 		t.Fatal("re-exec'd child must not auto-upgrade again (anti-loop guard)")

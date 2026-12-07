@@ -246,6 +246,7 @@ func (s *AgentSource) Scan(ctx context.Context, plat model.PlatformInfo) ([]*mod
 		}
 		resolveRegistryLatestFrom(ctx, items, catalog, nameSet(installedVersions))
 	}
+	applyOpenCodeShadow(ctx, items)
 	return items, nil
 }
 

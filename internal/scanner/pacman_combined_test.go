@@ -138,6 +138,57 @@ func TestPacmanScan_DedupesOverlappingSources(t *testing.T) {
 	}
 }
 
+// Informational rows (AUR flagged, later upstream-ahead/shadow audit) are
+// appended after dedupePacmanItems and after the probe/error items.
+func TestCombineYayScan_flaggedRowsAppendAfterProbe(t *testing.T) {
+	official := []*model.Item{{Name: "btop", Category: model.CatPacman, Status: model.StatusOutdated}}
+	probe := errItem(binYay, model.CatPacman, errors.New("exit status 1"))
+	flagged := []*model.Item{
+		{Name: "ai-jail-bin", Category: model.CatPacman, Status: model.StatusInfo, CurrentVer: "3.5.0-1"},
+	}
+	items := combineYayScan(context.Background(), official, probe, []byte(""), nil, flagged)
+	if len(items) != 3 {
+		t.Fatalf("expected outdated + probe + flagged, got %+v", items)
+	}
+	if items[1] != probe {
+		t.Fatalf("the probe item must stay before the flagged rows, got %+v", items[1])
+	}
+	if items[2].Name != "ai-jail-bin" || items[2].Status != model.StatusInfo {
+		t.Fatalf("flagged rows must be appended last, got %+v", items[2])
+	}
+}
+
+// Dedupe is first-wins by Name, so an earlier info row would silently drop
+// an outdated row — the outdated row wins, the flagged row is skipped.
+func TestCombineYayScan_outdatedWinsOverFlagged(t *testing.T) {
+	aurOut := "aur/ai-jail-bin 3.5.0-1 -> 3.5.1-1"
+	flagged := []*model.Item{
+		{Name: "ai-jail-bin", Category: model.CatPacman, Status: model.StatusInfo, CurrentVer: "3.5.0-1"},
+		{Name: "fresh-pkg", Category: model.CatPacman, Status: model.StatusInfo, CurrentVer: "1.0-1"},
+	}
+	items := combineYayScan(context.Background(), nil, nil, []byte(aurOut), nil, flagged)
+	if len(items) != 2 {
+		t.Fatalf("the outdated row must win, got %+v", items)
+	}
+	if items[0].Name != "ai-jail-bin" || items[0].Status != model.StatusOutdated {
+		t.Fatalf("wrong first row: %+v", items[0])
+	}
+	if items[1].Name != "fresh-pkg" || items[1].Status != model.StatusInfo {
+		t.Fatalf("wrong second row: %+v", items[1])
+	}
+}
+
+// With only flagged rows the pacman source must not emit its ok item.
+func TestCombineYayScan_flaggedOnlySuppressesOK(t *testing.T) {
+	flagged := []*model.Item{
+		{Name: "ai-jail-bin", Category: model.CatPacman, Status: model.StatusInfo, CurrentVer: "3.5.0-1"},
+	}
+	items := combineYayScan(context.Background(), nil, nil, []byte(""), nil, flagged)
+	if len(items) != 1 || items[0].Status != model.StatusInfo {
+		t.Fatalf("expected only the flagged row, got %+v", items)
+	}
+}
+
 func TestPacmanCleanSource_YayCacheAndOrphans(t *testing.T) {
 	home := t.TempDir()
 	yayCache := filepath.Join(home, ".cache", "yay")

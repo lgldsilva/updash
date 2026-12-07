@@ -39,7 +39,19 @@ func main() {
 }
 
 // runMode dispatches CLI/TUI modes. Returns process exit code (0 = ok).
+// For the headless notice modes it starts the concurrent newer-release check
+// and prints at most one stderr line after the mode's report is fully
+// written (StartReleaseNotice returns nil — no-op Finish — everywhere else).
 func runMode(ctx context.Context, mode string, cfg cli.Config, startupRes upgrade.StartupResult) int {
+	notice := upgrade.StartReleaseNotice(ctx, mode, cfg.JSON, cfg.SkipAutoUpgrade, version)
+	code := runModeDispatch(ctx, mode, cfg, startupRes)
+	notice.Finish(os.Stderr)
+	return code
+}
+
+// runModeDispatch holds the mode switch proper; the end-of-run release
+// notice wraps it in runMode.
+func runModeDispatch(ctx context.Context, mode string, cfg cli.Config, startupRes upgrade.StartupResult) int {
 	switch mode {
 	case "check":
 		return exitOnErr(cli.RunCheck(ctx, cfg))
@@ -490,14 +502,18 @@ Options (CLI modes):
   --quiet, -q                 Hide command output (errors still shown)
   --verbose                   Force live command output (default on TTY)
   --skip-password             Skip updates that need sudo (no macOS dialog)
-  --skip-auto-upgrade         Skip release self-update on startup
+  --skip-auto-upgrade         Skip release self-update on startup and
+                              the end-of-run release notice
   --strict                    Exit non-zero if anything stays outdated
   --json                      Machine-readable --check output (JSON)
 
 Docker cleanup age defaults to 336h (14d). Override with UPDASH_DOCKER_IMAGE_MAX_AGE,
 UPDASH_DOCKER_BUILDER_MAX_AGE, UPDASH_DOCKER_CONTAINER_MAX_AGE (e.g. 168h for 7d).
 Builder prune: UPDASH_DOCKER_BUILDER_MODE=age|all (CI/homelab: use all — age often
-reclaims 0B on active build caches). See --env-defaults for the full list.
+reclaims 0B on active build caches). See README for the update-check variables.
+Update checks: UPDASH_AUR_RPC, UPDASH_AUR_UPSTREAM, UPDASH_GITHUB_BASE (AUR freshness probes).
+UPDASH_SHADOW_AUDIT=1 adds an opt-in audit of unmanaged PATH entries shadowing
+pacman-owned binaries (informational rows only; nothing is executed).
 
 On startup (TUI only — headless modes are skipped), updash prints its build
 version and checks the GitHub release API. When a newer release exists, it

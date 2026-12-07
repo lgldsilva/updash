@@ -36,12 +36,17 @@ func FormatBuild(version string) string {
 	return fmt.Sprintf("%s (%s/%s)", v, runtime.GOOS, runtime.GOARCH)
 }
 
+// autoUpgradeSuppressed is the single flag/env gate shared by the startup
+// self-update (ShouldAutoUpgrade) and the end-of-run release notice
+// (releaseNoticeSuppressed): one list, so the two gates cannot drift. No
+// network call may happen before this returns false.
+func autoUpgradeSuppressed(skipFlag bool) bool {
+	return skipFlag || os.Getenv(envSkipAutoUpgrade) == "1" || os.Getenv(envJustUpgraded) == "1"
+}
+
 // ShouldAutoUpgrade reports whether startup should try to install a newer release.
 func ShouldAutoUpgrade(version string, skipFlag bool) bool {
-	if skipFlag || os.Getenv(envSkipAutoUpgrade) == "1" || os.Getenv(envJustUpgraded) == "1" {
-		return false
-	}
-	return true
+	return !autoUpgradeSuppressed(skipFlag)
 }
 
 // selfUpdateAllowed reports whether the binary lives in a user-owned install
@@ -236,7 +241,9 @@ func Reexec() error {
 
 // ModeSkipsStartupUpgrade reports CLI modes that must not auto-upgrade or banner before work.
 // Headless modes are skipped entirely: cron/automation runs must not self-replace
-// the binary mid-run, and their stdout/stderr must stay parseable (--check --json).
+// the binary mid-run. Headless stdout must stay parseable (--check --json writes
+// nothing to stderr); a non-JSON headless run may add at most one stderr line —
+// the end-of-run newer-release notice (notice.go) — and --json never adds any.
 func ModeSkipsStartupUpgrade(mode string) bool {
 	switch mode {
 	case "version", "help", "upgrade", "check-upgrade", "update-self", "env-defaults",
