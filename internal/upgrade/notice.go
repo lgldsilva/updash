@@ -41,13 +41,24 @@ type ReleaseNotice struct {
 
 // StartReleaseNotice starts the concurrent newer-release check for a headless
 // run (modes check, update, clean, all). It returns nil — before any network
-// call — when the mode never prints a notice, or when --json,
+// call — when the mode never prints a notice, when --json,
 // --skip-auto-upgrade, UPDASH_SKIP_AUTO_UPGRADE=1 or UPDASH_JUST_UPGRADED=1
-// suppress it.
+// suppress it, or when current does not parse as a version (a dev or
+// snapshot build: Check's isNewer can never report newer, so the check and
+// its rate-limited API call are pointless).
 func StartReleaseNotice(parent context.Context, mode string, jsonMode, skipFlag bool, current string) *ReleaseNotice {
 	if !releaseNoticeMode(mode) || releaseNoticeSuppressed(jsonMode, skipFlag) {
 		return nil
 	}
+	if _, ok := parseTag(current); !ok {
+		return nil
+	}
+	// The notice ctx is cancel-only by design: it carries no deadline
+	// because the resolver's HTTP client is already bounded per request by
+	// clientTimeout (120 s, http_client.go), and Finish is always reached —
+	// the headless paths write their report and call Finish before any
+	// os.Exit — so the deferred cancel always releases the goroutine.
+	// releaseNoticeWait bounds the end-of-run wait, not the request.
 	ctx, cancel := context.WithCancel(parent)
 	n := &ReleaseNotice{current: current, cancel: cancel, result: make(chan noticeResult, 1)}
 	go func() {

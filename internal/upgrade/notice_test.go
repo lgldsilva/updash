@@ -248,27 +248,25 @@ func TestFinishPrintsExactLineThroughRealCheck(t *testing.T) {
 	}
 }
 
-// TestFinishDevBuildNeverNotices: Check's isNewer returns false for an
-// unparseable current version, so a dev build gets no notice even when the
-// API answers with a higher tag.
 func TestFinishDevBuildNeverNotices(t *testing.T) {
 	clearNoticeEnv(t)
-	noticeAPIServer(t, "v9.9.9")
+	calls := stubResolver(t, func(context.Context, Config, string) (string, bool, error) {
+		return "v9.9.9", true, nil
+	})
 
-	for _, current := range []string{"dev", ""} {
+	// parseTag fails for dev/snapshot builds, so the notice is suppressed
+	// before the goroutine starts: the resolver is never invoked.
+	for _, current := range []string{"dev", "", "snapshot"} {
 		n := StartReleaseNotice(context.Background(), "check", false, false, current)
-		if n == nil {
-			t.Fatalf("current %q: notice unexpectedly suppressed", current)
+		if n != nil {
+			t.Fatalf("current %q: expected nil notice, got %+v", current, n)
 		}
-		var buf bytes.Buffer
-		n.Finish(&buf)
-		if buf.Len() != 0 {
-			t.Fatalf("current %q: stderr = %q, want silence", current, buf.String())
-		}
+	}
+	if got := calls.value(); got != 0 {
+		t.Fatalf("resolver invoked %d time(s) for a dev build, want 0", got)
 	}
 }
 
-// TestFinishCurrentVsLatest pins the isNewer semantics for git-describe style
 // current versions: parseTag keeps only the numeric base, so the dirty
 // describe is silent only when that base is newer than the latest release.
 func TestFinishCurrentVsLatest(t *testing.T) {
