@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow 
 ## [Unreleased]
 
 ### Added
+- Headless release notice: `--check`, `--update`, `--clean` and `--all` query the GitHub release API in the background while they run and, when a newer release exists, print at most one stderr line (`updash <current> → <latest> available — run `updash upgrade``) after the report is written. Suppressed before any network call by `--json`, `--skip-auto-upgrade`, `UPDASH_SKIP_AUTO_UPGRADE=1` or `UPDASH_JUST_UPGRADED=1`; the end-of-run wait is capped at 1 s, errors stay silent, stdout and exit codes are unchanged, and a dev/snapshot build never gets a notice. Each such run costs one unauthenticated GitHub API request (60/h per IP — past the limit, cron users get silence)
 - Homelab cleanup `ai-releases:*`: self-updating AI CLIs keep every version they ever installed (Codex app-server/standalone releases, Grok downloads, Copilot `pkg`), a few hundred MB each. Only the release in use is kept — the target of the sibling `current` link, else the newest — and the list is recomputed at clean time
 - Linux system scanners: dnf/yum (Fedora/RHEL), zypper (openSUSE), apk (Alpine) — scan + sudo-aware update
 - pnpm and bun global-store scanners with update support

@@ -96,7 +96,25 @@ keeps ownership of updates, signatures, and rollback.
 | `UPDASH_UPDATE_TOKEN` | Token for a private releases host |
 | `UPDASH_TLS_CA_CERT` | Extra CA certificate for a self-signed host |
 | `UPDASH_ALLOW_SELF_UPDATE` | `1` overrides the package-manager ownership guard |
-| `UPDASH_SKIP_AUTO_UPGRADE` | `1` disables the startup upgrade check |
+| `UPDASH_SKIP_AUTO_UPGRADE` | `1` disables the startup upgrade check and the end-of-run release notice |
+
+### Headless release notice
+
+In the headless modes `--check`, `--update`, `--clean` and `--all`, updash
+checks the GitHub release API in the background while it runs. After the
+report is written, a newer release adds exactly one line to **stderr**:
+
+```sh
+updash 0.19.1 → v0.19.2 available — run `updash upgrade`
+```
+
+The check is suppressed **before any network call** by `--json`,
+`--skip-auto-upgrade`, `UPDASH_SKIP_AUTO_UPGRADE=1` or
+`UPDASH_JUST_UPGRADED=1`. The end-of-run wait is capped at 1 s; network
+errors and timeouts stay silent. A dev/snapshot build (unparseable version)
+never gets a notice. Known cost: each such run spends one unauthenticated
+GitHub API request (rate limit 60/h per IP) — cron users past the limit just
+get silence.
 
 ## CLI
 
@@ -111,7 +129,7 @@ keeps ownership of updates, signatures, and rollback.
 | `--dry-run` | Print plan without executing |
 | `--strict` | Non-zero exit if anything remains outdated/cleanable |
 | `--skip-password` | Skip sudo-needing batches |
-| `--skip-auto-upgrade` | Skip release self-update on startup |
+| `--skip-auto-upgrade` | Skip release self-update on startup (also suppresses the end-of-run release notice) |
 | `--env-defaults` | Print effective `UPDASH_*` retention vars |
 | `--upgrade` | Self-update from latest release |
 
@@ -145,6 +163,13 @@ inconclusive scan cannot honestly answer "is anything pending?". When `--json`
 is used, the report is written to stdout **before** the non-zero exit, so
 automation always gets a parseable document.
 
+Headless stdout is byte-identical to the base behaviour: the end-of-run
+release notice (see [Headless release notice](#headless-release-notice)) goes
+to **stderr** only, and `--json` suppresses it entirely, so `--check --json`
+keeps its stdout document and its stderr unchanged. A non-JSON headless run
+(`--check`, `--update`, `--clean`, `--all`) may add at most one stderr notice
+line; exit codes never change because of it.
+
 Mutable modes (`--update`, `--clean`, `--all`) act on conclusive items and
 skip inconclusive ones visibly: each skipped problem is listed as `⊘` with its
 error, and the run exits `2` (precedence preserved). A single broken item
@@ -175,7 +200,7 @@ with an absolute script path, so
 `.zshrc` and tmux auto-attach hooks are not loaded. Headless modes, including
 `--update`, skip the startup release self-upgrade/re-exec; `--skip-auto-upgrade`
 remains available as an explicit guard for modes that do perform the startup
-check.
+check, and also suppresses the end-of-run release notice.
 
 ### JSON check (automation)
 
