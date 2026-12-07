@@ -195,7 +195,7 @@ to inspect the culprits, or `--only <category>` to scope a run.
 | `outdated` | An update is available |
 | `error` | The check failed |
 | `unverified` | The source could not establish a trustworthy state — **skipped by mutation, listed visibly** |
-| `info` | Informational only; no affirmative freshness check was possible |
+| `info` | Informational: a shadowed install, an AUR flag or an upstream release ahead, or no affirmative freshness check was possible |
 
 `ok` is reserved for affirmative verification. Inventory-only sources (a
 package manager that can list what is installed but not what is current) report
