@@ -67,7 +67,9 @@ func shadowSeams(t *testing.T, entry, home, canonicalVersion string) func() []st
 	canonical := filepath.Join(home, ".opencode", "bin", "opencode")
 	execCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
-		if name == canonical && strings.Join(args, " ") == flagVersion {
+		// Answer the canonical probe under both spellings (Windows may pick
+		// the .exe file as canonical).
+		if (name == canonical || name == canonical+".exe") && strings.Join(args, " ") == flagVersion {
 			return []byte(canonicalVersion), nil
 		}
 		return nil, shadowExecErr(name, args)
@@ -295,5 +297,61 @@ func TestOpenCodeShadow_TargetFollowsCatalogEntry(t *testing.T) {
 	}
 	if got := execCalls(); len(got) != 1 {
 		t.Fatalf("expected one probe, got %v", got)
+	}
+}
+
+// onWindows swaps the GOOS seam for windows for one test.
+func onWindows(t *testing.T) {
+	t.Helper()
+	orig := runtimeGOOS
+	runtimeGOOS = "windows"
+	t.Cleanup(func() { runtimeGOOS = orig })
+}
+
+// On Windows the canonical file may be spelled opencode.exe: the probe must
+// target the first spelling that exists, and the row wording stays the same.
+func TestOpenCodeShadow_WindowsCanonicalExe(t *testing.T) {
+	entry, canonical := shadowLayout(t, "opencode 1.19.6", "opencode 2.4.2")
+	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+	// Windows layout: only the .exe spelling exists.
+	if err := os.Rename(canonical, canonical+".exe"); err != nil {
+		t.Fatal(err)
+	}
+	execCalls := shadowSeams(t, entry, home, "opencode 2.4.2")
+	onWindows(t)
+
+	it := shadowItem(model.StatusOK, "1.19.6")
+	applyOpenCodeShadow(t.Context(), []*model.Item{it})
+
+	if it.Status != model.StatusInfo || it.Log != shadowLog(entry) {
+		t.Fatalf("the .exe canonical must still shadow: %+v", it)
+	}
+	calls := execCalls()
+	if len(calls) != 1 || !strings.HasSuffix(calls[0], canonical+".exe --version") {
+		t.Fatalf("the probe must target the .exe file, got %v", calls)
+	}
+}
+
+// With both spellings present, the plain opencode file wins (mirrors
+// OpenCodeCanonicalCurl, which accepts both and lets the installer decide).
+func TestOpenCodeShadow_WindowsPlainFileWins(t *testing.T) {
+	entry, canonical := shadowLayout(t, "opencode 1.19.6", "opencode 1.0.0")
+	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+	// A stale .exe next to a present plain file: the plain one is canonical.
+	if err := os.WriteFile(canonical+".exe", []byte("#!/bin/sh\n"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	execCalls := shadowSeams(t, entry, home, "opencode 1.0.0")
+	onWindows(t)
+
+	it := shadowItem(model.StatusOK, "1.19.6")
+	applyOpenCodeShadow(t.Context(), []*model.Item{it})
+
+	if it.Status != model.StatusOK || it.Log != "" {
+		t.Fatalf("the plain file (older) must win and stay silent: %+v", it)
+	}
+	calls := execCalls()
+	if len(calls) != 1 || !strings.HasSuffix(calls[0], canonical+" --version") {
+		t.Fatalf("the probe must target the plain file, got %v", calls)
 	}
 }

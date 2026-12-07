@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/lgldsilva/updash/internal/model"
 )
@@ -11,6 +12,10 @@ import (
 // openCodeStat is a seam like the other OpenCode I/O vars: tests build real
 // temp layouts, so the default stays os.Stat.
 var openCodeStat = os.Stat
+
+// runtimeGOOS is a seam so the Windows canonical-file spelling is testable
+// on any host (same pattern as the other OpenCode I/O vars).
+var runtimeGOOS = runtime.GOOS
 
 // shadow status gate. An outdated/error/unverified item already carries a
 // stronger conclusion than the shadow fact, so it wins without any probe.
@@ -22,10 +27,28 @@ func shadowCheckAllowed(st model.Status) bool {
 	return true
 }
 
+// openCodeCanonicalFile returns the curl-installer file under home:
+// $HOME/.opencode/bin/opencode, or on Windows opencode.exe when only that
+// spelling exists (mirrors OpenCodeCanonicalCurl, which accepts both — the
+// stat decides, the installer's choice wins).
+func openCodeCanonicalFile(home string) string {
+	base := filepath.Join(home, ".opencode", "bin", "opencode")
+	if runtimeGOOS != "windows" {
+		return base
+	}
+	if _, err := openCodeStat(base); err == nil {
+		return base
+	}
+	if _, err := openCodeStat(base + ".exe"); err == nil {
+		return base + ".exe"
+	}
+	return base
+}
+
 // openCodeShadowPaths resolves the two install candidates: the opencode on
 // PATH exactly as PATH resolves it (that entry is what the row shows, never
-// symlink-resolved) and the canonical curl-installer file
-// $HOME/.opencode/bin/opencode.
+// symlink-resolved) and the canonical curl-installer file under the user's
+// home (openCodeCanonicalFile: opencode, or opencode.exe on Windows).
 func openCodeShadowPaths() (pathEntry, canonical string, ok bool) {
 	entry, err := openCodeLookPath(binOpenCode)
 	if err != nil || entry == "" {
@@ -35,7 +58,7 @@ func openCodeShadowPaths() (pathEntry, canonical string, ok bool) {
 	if err != nil || home == "" {
 		return "", "", false
 	}
-	return entry, filepath.Join(home, ".opencode", "bin", "opencode"), true
+	return entry, openCodeCanonicalFile(home), true
 }
 
 // sameOpenCodeInstall reports whether the PATH entry and the canonical file
