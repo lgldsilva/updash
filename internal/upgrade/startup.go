@@ -236,7 +236,9 @@ func Reexec() error {
 
 // ModeSkipsStartupUpgrade reports CLI modes that must not auto-upgrade or banner before work.
 // Headless modes are skipped entirely: cron/automation runs must not self-replace
-// the binary mid-run, and their stdout/stderr must stay parseable (--check --json).
+// the binary mid-run. Headless stdout must stay parseable (--check --json writes
+// nothing to stderr); a non-JSON headless run may add at most one stderr line —
+// the end-of-run newer-release notice (notice.go) — and --json never adds any.
 func ModeSkipsStartupUpgrade(mode string) bool {
 	switch mode {
 	case "version", "help", "upgrade", "check-upgrade", "update-self", "env-defaults",

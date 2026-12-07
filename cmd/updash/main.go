@@ -39,7 +39,19 @@ func main() {
 }
 
 // runMode dispatches CLI/TUI modes. Returns process exit code (0 = ok).
+// For the headless notice modes it starts the concurrent newer-release check
+// and prints at most one stderr line after the mode's report is fully
+// written (StartReleaseNotice returns nil — no-op Finish — everywhere else).
 func runMode(ctx context.Context, mode string, cfg cli.Config, startupRes upgrade.StartupResult) int {
+	notice := upgrade.StartReleaseNotice(ctx, mode, cfg.JSON, cfg.SkipAutoUpgrade, version)
+	code := runModeDispatch(ctx, mode, cfg, startupRes)
+	notice.Finish(os.Stderr)
+	return code
+}
+
+// runModeDispatch holds the mode switch proper; the end-of-run release
+// notice wraps it in runMode.
+func runModeDispatch(ctx context.Context, mode string, cfg cli.Config, startupRes upgrade.StartupResult) int {
 	switch mode {
 	case "check":
 		return exitOnErr(cli.RunCheck(ctx, cfg))
@@ -490,7 +502,8 @@ Options (CLI modes):
   --quiet, -q                 Hide command output (errors still shown)
   --verbose                   Force live command output (default on TTY)
   --skip-password             Skip updates that need sudo (no macOS dialog)
-  --skip-auto-upgrade         Skip release self-update on startup
+  --skip-auto-upgrade         Skip release self-update on startup and
+                              the end-of-run release notice
   --strict                    Exit non-zero if anything stays outdated
   --json                      Machine-readable --check output (JSON)
 
