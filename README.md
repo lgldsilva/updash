@@ -116,11 +116,13 @@ The check is suppressed **before any network call** by `--json`,
 `--skip-auto-upgrade`, `UPDASH_SKIP_AUTO_UPGRADE=1` or
 `UPDASH_JUST_UPGRADED=1`. The end-of-run wait is capped at 1 s; network
 errors and timeouts stay silent. A dev/snapshot build whose version does not
-parse (`dev`) never gets a notice; a dirty git-describe build is compared by
+parse as a version (dev, snapshot) never gets a notice at all — no network
+call is made; a dirty git-describe build is compared by
 its numeric base, so it notices exactly when that base is older than the
 latest release. A misconfigured `UPDASH_TLS_CA_CERT` may add its existing
-"custom CA file contains no certificates" warning line to stderr (and then no
-notice follows). Known cost: each such run spends one unauthenticated
+"custom CA file contains no certificates" warning line to stderr; the notice
+(if any) follows it — a CA file with no certificates falls back to the system
+pool, so the request still succeeds. Known cost: each such run spends one unauthenticated
 GitHub API request (rate limit 60/h per IP) — cron users past the limit just
 get silence.
 
