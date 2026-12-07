@@ -100,6 +100,7 @@ keeps ownership of updates, signatures, and rollback.
 | `UPDASH_AUR_RPC` | AUR RPC v5 base URL (default `https://aur.archlinux.org/rpc/v5`) |
 | `UPDASH_AUR_UPSTREAM` | `0`/`off`/`false`/`no` disables the upstream GitHub release check for AUR packages |
 | `UPDASH_GITHUB_BASE` | GitHub base for the upstream release check (default `https://github.com`) |
+| `UPDASH_SHADOW_AUDIT` | `1`/`true`/`on`/`yes` enables the opt-in PATH shadow audit: an unmanaged binary in a PATH directory before `/usr/bin` that hides a pacman-owned one gets an informational row (off by default; never executes the shadowing file) |
 
 ### Headless release notice
 
