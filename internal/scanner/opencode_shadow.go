@@ -79,12 +79,26 @@ func sameOpenCodeInstall(pathEntry, canonical string) (same, bothReadable bool) 
 	return os.SameFile(stEntry, stCanonical), true
 }
 
+// probeCanonicalVersionOK is the rc-0-only probe used by the shadow
+// classification: a canonical binary that fails to start (non-zero exit,
+// even with version-shaped stderr) is "unknown" — no row. The catalog's
+// probeAgentVersionOK stays lenient because some tools print their version
+// to stderr while exiting non-zero; a shadow claim must not.
+func probeCanonicalVersionOK(ctx context.Context, verCmd []string) (string, bool) {
+	out, err := execCommandBudget(ctx, agentProbeTimeout, verCmd[0], verCmd[1:]...)
+	if err != nil {
+		return "", false
+	}
+	return parseAgentVersion(string(out)), true
+}
+
 // classifyOpenCodeShadow returns the shadow log for the OpenCode item, or ""
 // when there is no shadow (or nothing may be claimed). Cost order: PATH
 // lookup + the two stats + the same-file compare run before anything execs —
 // the default install (PATH opencode = the canonical file) probes nothing.
-// The canonical --version probe runs only when the files differ, and both
-// versions must parse with releaseTuple: unknown on either side is silence.
+// The canonical --version probe runs only when the files differ, requires a
+// zero exit, and both versions must parse with releaseTuple: unknown on
+// either side is silence.
 func classifyOpenCodeShadow(ctx context.Context, it *model.Item) string {
 	if it == nil || !shadowCheckAllowed(it.Status) {
 		return ""
@@ -97,7 +111,7 @@ func classifyOpenCodeShadow(ctx context.Context, it *model.Item) string {
 	if same || !bothReadable {
 		return ""
 	}
-	canonicalVer, ok := probeAgentVersionOK(ctx, []string{canonical, flagVersion})
+	canonicalVer, ok := probeCanonicalVersionOK(ctx, []string{canonical, flagVersion})
 	if !ok {
 		return ""
 	}

@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -51,6 +52,12 @@ func writeShadowScript(t *testing.T, path, versionLine string) {
 	}
 }
 
+// shadowCanonicalProbeErr, when set, makes the canonical --version probe
+// fail with that error instead of answering canonicalVersion — for tests
+// that need a failing canonical (the recorder still counts the call).
+// Always nil outside a test that sets it (reset by shadowSeams' cleanup).
+var shadowCanonicalProbeErr error
+
 // shadowSeams points the OpenCode I/O seams at a temp layout and swaps the
 // exec seam for a counting strict mock that answers the canonical --version
 // probe with canonicalVersion. The returned func lists every exec'd command
@@ -60,6 +67,8 @@ func shadowSeams(t *testing.T, entry, home, canonicalVersion string) func() []st
 	var calls []string
 	prevLook, prevHome, prevEval, prevStat, prevExec :=
 		openCodeLookPath, openCodeUserHome, openCodeEvalSymlinks, openCodeStat, execCommand
+	shadowCanonicalProbeErr = nil
+	t.Cleanup(func() { shadowCanonicalProbeErr = nil })
 	openCodeLookPath = func(string) (string, error) { return entry, nil }
 	openCodeUserHome = func() (string, error) { return home, nil }
 	openCodeEvalSymlinks = filepath.EvalSymlinks
@@ -68,8 +77,12 @@ func shadowSeams(t *testing.T, entry, home, canonicalVersion string) func() []st
 	execCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
 		// Answer the canonical probe under both spellings (Windows may pick
-		// the .exe file as canonical).
+		// the .exe file as canonical); shadowCanonicalProbeErr injects the
+		// failing-CLI shape.
 		if (name == canonical || name == canonical+".exe") && strings.Join(args, " ") == flagVersion {
+			if shadowCanonicalProbeErr != nil {
+				return nil, shadowCanonicalProbeErr
+			}
 			return []byte(canonicalVersion), nil
 		}
 		return nil, shadowExecErr(name, args)
@@ -354,4 +367,39 @@ func TestOpenCodeShadow_WindowsPlainFileWins(t *testing.T) {
 	if len(calls) != 1 || !strings.HasSuffix(calls[0], canonical+" --version") {
 		t.Fatalf("the probe must target the plain file, got %v", calls)
 	}
+}
+
+// A canonical that fails to start (non-zero exit, even with version-shaped
+// stderr) is "unknown": no row. The classification must use the rc-0-only
+// probe, not the lenient catalog probe that accepts version-shaped stderr.
+func TestOpenCodeShadow_CanonicalFailsToStart_NoRow(t *testing.T) {
+	entry, canonical := shadowLayout(t, "opencode 1.19.6", "opencode 2.4.2")
+	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
+	execCalls := shadowSeams(t, entry, home, "opencode 2.4.2")
+	// The canonical probe exits 3 with the version on stderr — the shape
+	// probeAgentVersionOK would wrongly accept.
+	shadowCanonicalProbeErr = exitErrorWithStderr(t, "opencode 2.4.2")
+
+	it := shadowItem(model.StatusOK, "1.19.6")
+	applyOpenCodeShadow(t.Context(), []*model.Item{it})
+
+	if it.Status != model.StatusOK || it.Log != "" {
+		t.Fatalf("a canonical that fails to start must stay silent: %+v", it)
+	}
+	if got := execCalls(); len(got) != 1 {
+		t.Fatalf("expected one probe (files differ), got %v", got)
+	}
+}
+
+// exitErrorWithStderr builds a real *exec.ExitError carrying the given
+// stderr, the shape a failing CLI produces under execCommandBudget.
+func exitErrorWithStderr(t *testing.T, stderr string) error {
+	t.Helper()
+	cmd := exec.Command("/bin/sh", "-c", "printf '%s' '"+stderr+"' >&2; exit 3")
+	_, err := cmd.Output()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("expected an ExitError, got %v", err)
+	}
+	return exitErr
 }
