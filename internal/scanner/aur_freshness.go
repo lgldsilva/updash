@@ -171,6 +171,9 @@ func fetchAURFlagged(ctx context.Context, foreign map[string]string) []*model.It
 	}
 	freshCtx, cancel := context.WithTimeout(ctx, aurFreshnessDeadline)
 	defer cancel()
+	if freshCtx.Err() != nil {
+		return nil // the scan ctx died first: no client install (no CA read, no warning), no RPC
+	}
 	restore := installAURHTTPClient(newAURClient())
 	defer restore()
 

@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -337,6 +340,56 @@ func TestFetchAURFlagged_cancelledScanContext(t *testing.T) {
 	cancel()
 	if items := fetchAURFlagged(ctx, aurForeignFixture()); len(items) != 0 {
 		t.Fatalf("a cancelled scan ctx must abandon the freshness work, got %+v", items)
+	}
+}
+
+// A scan ctx that is already dead must exit before the client install: the
+// install reads UPDASH_TLS_CA_CERT through EffectiveConfig, and a CA file
+// without certificates makes tlsConfigFor print its warning to the process
+// stderr — a silent abandoned scan must never emit it (nor spend the client
+// build). Zero RPC calls and zero stderr bytes prove both.
+func TestFetchAURFlagged_cancelledCtxSkipsClientInstall(t *testing.T) {
+	caFile := filepath.Join(t.TempDir(), "empty-ca.pem")
+	if err := os.WriteFile(caFile, []byte("not a certificate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("UPDASH_TLS_CA_CERT", caFile)
+	calls := withAURGet(t, []byte(aurInfoFixture), nil)
+
+	// Capture whatever reaches the process stderr during the call.
+	origStderr := os.Stderr
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	t.Cleanup(func() {
+		os.Stderr = origStderr
+		_ = devNull.Close()
+		_ = r.Close()
+		_ = w.Close()
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if items := fetchAURFlagged(ctx, aurForeignFixture()); len(items) != 0 {
+		t.Fatalf("a cancelled scan ctx must abandon the freshness work, got %+v", items)
+	}
+	_ = w.Close() // flush the pipe before reading
+	captured, _ := io.ReadAll(r)
+
+	if got := *calls; got != 0 {
+		t.Fatalf("RPC called %d time(s) despite the cancelled ctx, want 0", got)
+	}
+	if len(captured) != 0 {
+		t.Fatalf("stderr = %q, want silence (no CA warning)", captured)
+	}
+	if client, installed := currentAURClient(); installed {
+		t.Fatalf("no client must stay installed after an abandoned scan, got %v", client != nil)
 	}
 }
 
