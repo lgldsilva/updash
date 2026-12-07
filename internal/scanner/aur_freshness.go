@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -297,17 +298,22 @@ func parseAURInfoResponse(body []byte) (*aurInfoResponse, error) {
 
 // parseAURFlagTime decodes the flexible OutOfDate field: a unix timestamp,
 // integral or float (both 1796577935 and 1796577935.0 parse); null (not
-// flagged) and anything else fail closed — no row for that package.
+// flagged), anything else, a negative value (raw -1 would render as 1969)
+// and a value past the int64 range (float conversion would silently
+// saturate) fail closed — no row for that package.
 func parseAURFlagTime(raw json.RawMessage) (time.Time, bool) {
 	s := strings.TrimSpace(string(raw))
 	if s == "" || s == "null" {
 		return time.Time{}, false
 	}
 	if secs, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if secs < 0 {
+			return time.Time{}, false
+		}
 		return time.Unix(secs, 0).UTC(), true
 	}
 	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(f) || f < 0 || f > float64(math.MaxInt64) {
 		return time.Time{}, false
 	}
 	return time.Unix(int64(f), 0).UTC(), true

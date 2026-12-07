@@ -159,6 +159,13 @@ func TestParseAURFlagTime_flexible(t *testing.T) {
 	}{
 		{`1796577935`, time.Unix(1796577935, 0).UTC(), true},
 		{`1796577935.0`, time.Unix(1796577935, 0).UTC(), true},
+		// Negative and out-of-range timestamps fail closed: a raw -1 would
+		// render as 1969 and a float past int64 would silently saturate.
+		{`-1`, time.Time{}, false},
+		{`-1796577935.0`, time.Time{}, false},
+		{`1e300`, time.Time{}, false},
+		{`99999999999999999999`, time.Time{}, false},
+		{`NaN`, time.Time{}, false},
 		{`null`, time.Time{}, false},
 		{`"soon"`, time.Time{}, false},
 		{`{"a":1}`, time.Time{}, false},
