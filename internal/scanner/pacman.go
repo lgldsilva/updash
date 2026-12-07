@@ -36,7 +36,7 @@ func (s *PacmanSource) scanYay(ctx context.Context) ([]*model.Item, error) {
 	official, probe := pacmanOfficialRepoUpdates(ctx)
 	out, err := execCommand(ctx, binYay, "-Qua")
 
-	return combineYayScan(official, probe, out, err, freshness.join()), nil
+	return combineYayScan(ctx, official, probe, out, err, freshness.join()), nil
 }
 
 // listForeignPackages lists the foreign (AUR / locally built) packages as
@@ -65,7 +65,7 @@ func parseForeignPackages(out string) map[string]string {
 	return foreign
 }
 
-func combineYayScan(official []*model.Item, probe *model.Item, out []byte, err error, flagged []*model.Item) []*model.Item {
+func combineYayScan(ctx context.Context, official []*model.Item, probe *model.Item, out []byte, err error, flagged []*model.Item) []*model.Item {
 	aur := parsePacmanArrowLines(string(out), true)
 	items := dedupePacmanItems(append(append([]*model.Item{}, official...), aur...))
 	if probe != nil {
@@ -75,6 +75,7 @@ func combineYayScan(official []*model.Item, probe *model.Item, out []byte, err e
 		items = append(items, errItem(binYay, model.CatPacman, err))
 	}
 	items = appendPacmanInfoRows(items, flagged)
+	items = appendPacmanInfoRows(items, runShadowAudit(ctx))
 	return okOrOutdated(binYay, model.CatPacman, items)
 }
 
@@ -82,6 +83,9 @@ func combineYayScan(official []*model.Item, probe *model.Item, out []byte, err e
 // ahead / shadow audit) after dedupePacmanItems and the probe/error items,
 // skipping any name already present: dedupe is first-wins by Name, so an
 // earlier info row would silently drop an outdated row — outdated wins.
+// The shadow audit rows take the same path (the last append in
+// combineYayScan, before okOrOutdated), so a lone shadow row replaces the
+// yay StatusOK item like the flagged rows do.
 func appendPacmanInfoRows(items, info []*model.Item) []*model.Item {
 	if len(info) == 0 {
 		return items

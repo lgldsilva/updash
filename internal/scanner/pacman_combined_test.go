@@ -146,7 +146,7 @@ func TestCombineYayScan_flaggedRowsAppendAfterProbe(t *testing.T) {
 	flagged := []*model.Item{
 		{Name: "ai-jail-bin", Category: model.CatPacman, Status: model.StatusInfo, CurrentVer: "3.5.0-1"},
 	}
-	items := combineYayScan(official, probe, []byte(""), nil, flagged)
+	items := combineYayScan(context.Background(), official, probe, []byte(""), nil, flagged)
 	if len(items) != 3 {
 		t.Fatalf("expected outdated + probe + flagged, got %+v", items)
 	}
@@ -166,7 +166,7 @@ func TestCombineYayScan_outdatedWinsOverFlagged(t *testing.T) {
 		{Name: "ai-jail-bin", Category: model.CatPacman, Status: model.StatusInfo, CurrentVer: "3.5.0-1"},
 		{Name: "fresh-pkg", Category: model.CatPacman, Status: model.StatusInfo, CurrentVer: "1.0-1"},
 	}
-	items := combineYayScan(nil, nil, []byte(aurOut), nil, flagged)
+	items := combineYayScan(context.Background(), nil, nil, []byte(aurOut), nil, flagged)
 	if len(items) != 2 {
 		t.Fatalf("the outdated row must win, got %+v", items)
 	}
@@ -183,7 +183,7 @@ func TestCombineYayScan_flaggedOnlySuppressesOK(t *testing.T) {
 	flagged := []*model.Item{
 		{Name: "ai-jail-bin", Category: model.CatPacman, Status: model.StatusInfo, CurrentVer: "3.5.0-1"},
 	}
-	items := combineYayScan(nil, nil, []byte(""), nil, flagged)
+	items := combineYayScan(context.Background(), nil, nil, []byte(""), nil, flagged)
 	if len(items) != 1 || items[0].Status != model.StatusInfo {
 		t.Fatalf("expected only the flagged row, got %+v", items)
 	}
