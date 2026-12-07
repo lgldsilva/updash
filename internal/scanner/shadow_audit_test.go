@@ -208,6 +208,19 @@ func TestShadowAuditCandidates(t *testing.T) {
 	if err := os.Symlink(filepath.Join(refDir, "other"), filepath.Join(shimDir, "toolE")); err != nil {
 		t.Fatal(err)
 	}
+	// toolF: a symlink whose target is a non-executable file — it cannot
+	// shadow anything through execve, so it must be dropped without a
+	// pacman -Qo call or a row (P4bR1-01).
+	shadowWriteFile(t, filepath.Join(refDir, "toolF"), true)
+	shadowWriteFile(t, filepath.Join(refDir, "other-noexec"), false)
+	if err := os.Symlink(filepath.Join(refDir, "other-noexec"), filepath.Join(shimDir, "toolF")); err != nil {
+		t.Fatal(err)
+	}
+	// toolH: a symlink whose target is a directory — likewise dropped.
+	shadowWriteFile(t, filepath.Join(refDir, "toolH"), true)
+	if err := os.Symlink(filepath.Join(refDir, "sub"), filepath.Join(shimDir, "toolH")); err != nil {
+		t.Fatal(err)
+	}
 	// noTool: no /usr/bin counterpart — ignored.
 	shadowWriteFile(t, filepath.Join(shimDir, "noTool"), true)
 	// A tool only nested one level deep is not listed (no recursion).
@@ -221,6 +234,13 @@ func TestShadowAuditCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	shadowWriteFile(t, filepath.Join(lateDir, "toolG"), true)
+	// toolI: a hard link of the managed binary — the EvalSymlinks strings
+	// differ but os.SameFile is true, so it is one install, not a shadow
+	// (P4bR1-02).
+	shadowWriteFile(t, filepath.Join(refDir, "toolI"), true)
+	if err := os.Link(filepath.Join(refDir, "toolI"), filepath.Join(lateDir, "toolI")); err != nil {
+		t.Fatal(err)
+	}
 	// A PATH dir that does not exist is skipped silently.
 	missing := filepath.Join(filepath.Dir(refDir), "missing")
 

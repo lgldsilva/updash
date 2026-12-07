@@ -106,17 +106,36 @@ func shadowIsCandidateEntry(e os.DirEntry) bool {
 	return info.Mode()&0o111 != 0
 }
 
-// shadowIsDifferentFile reports whether the PATH entry resolves to a file
-// other than the managed counterpart: EvalSymlinks resolves both paths (its
-// error also proves the managed counterpart exists) and a symlink in
-// ~/.local/bin or /usr/local/bin pointing at it compares equal.
+// shadowIsDifferentFile reports whether the PATH entry resolves to a
+// runnable file other than the managed counterpart: EvalSymlinks resolves
+// both paths (its error also proves the managed counterpart exists), a
+// symlink in ~/.local/bin or /usr/local/bin pointing at it compares equal,
+// and a hard link of it stats as the same file.
+//
+// The resolved entry must be an executable regular file: a symlink whose
+// target is a non-executable file or a directory cannot shadow anything
+// through execve, so dropping it here also saves the pacman -Qo call and
+// the row it would produce.
 func shadowIsDifferentFile(entryPath, targetPath string) bool {
 	resolvedEntry, errEntry := filepath.EvalSymlinks(entryPath)
 	resolvedTarget, errTarget := filepath.EvalSymlinks(targetPath)
 	if errEntry != nil || errTarget != nil {
 		return false
 	}
-	return resolvedEntry != resolvedTarget
+	if resolvedEntry == resolvedTarget {
+		return false
+	}
+	stEntry, errE := os.Stat(resolvedEntry)
+	stTarget, errT := os.Stat(resolvedTarget)
+	if errE != nil || errT != nil {
+		return false
+	}
+	if !stEntry.Mode().IsRegular() || stEntry.Mode()&0o111 == 0 {
+		return false
+	}
+	// Same-file is inode-based, not path-string-based: a hard link of the
+	// managed binary is one install, never a shadow.
+	return !os.SameFile(stEntry, stTarget)
 }
 
 // pacmanOwner is the parsed answer of `pacman -Qo <path>`: the owning
