@@ -70,6 +70,11 @@ func TestGithubOwnerRepo_table(t *testing.T) {
 		{"https://github.com/owner", "", "", false}, // one segment only
 		{"https://github.com/o wner/repo", "", "", false},
 		{"https://github.com/o;wner/repo", "", "", false},
+		// Dots-only path segments must be rejected: a crafted URL such as
+		// github.com/../other/repo would otherwise escape the host root.
+		{"https://github.com/../other/repo", "", "", false},
+		{"https://github.com/owner/..", "", "", false},
+		{"https://github.com/./repo", "", "", false},
 	}
 	for _, tc := range cases {
 		owner, repo, ok := githubOwnerRepo(tc.rawURL)

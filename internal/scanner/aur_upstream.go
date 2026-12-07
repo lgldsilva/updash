@@ -40,6 +40,13 @@ const (
 // input: owner and repo must each match, or the package is ignored.
 var safeGitHubName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
+// safeGitHubSegment is safeGitHubName plus a dots-only rejection: "." and
+// ".." match the charset but are path-navigation segments, so a crafted
+// project URL such as github.com/../other/repo must be ignored.
+func safeGitHubSegment(s string) bool {
+	return s != "." && s != ".." && safeGitHubName.MatchString(s)
+}
+
 // aurUpstreamEnabled reports whether the upstream-ahead phase runs: on by
 // default, disabled by UPDASH_AUR_UPSTREAM=0|off|false|no (zero HEAD
 // requests; the RPC call still runs for P2).
@@ -82,7 +89,7 @@ func githubOwnerRepo(rawURL string) (owner, repo string, ok bool) {
 		return "", "", false
 	}
 	owner, repo = segs[0], strings.TrimSuffix(segs[1], ".git")
-	if !safeGitHubName.MatchString(owner) || !safeGitHubName.MatchString(repo) {
+	if !safeGitHubSegment(owner) || !safeGitHubSegment(repo) {
 		return "", "", false
 	}
 	return owner, repo, true
