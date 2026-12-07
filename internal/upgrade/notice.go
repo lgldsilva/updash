@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"regexp"
 	"time"
 )
@@ -121,8 +120,8 @@ func releaseNoticeMode(mode string) bool {
 }
 
 // releaseNoticeSuppressed reports the flag/env combinations that suppress the
-// notice without any network call.
+// notice without any network call. It reuses the shared auto-upgrade gate so
+// the notice and the startup self-update never disagree.
 func releaseNoticeSuppressed(jsonMode, skipFlag bool) bool {
-	return jsonMode || skipFlag ||
-		os.Getenv(envSkipAutoUpgrade) == "1" || os.Getenv(envJustUpgraded) == "1"
+	return jsonMode || autoUpgradeSuppressed(skipFlag)
 }

@@ -36,12 +36,17 @@ func FormatBuild(version string) string {
 	return fmt.Sprintf("%s (%s/%s)", v, runtime.GOOS, runtime.GOARCH)
 }
 
+// autoUpgradeSuppressed is the single flag/env gate shared by the startup
+// self-update (ShouldAutoUpgrade) and the end-of-run release notice
+// (releaseNoticeSuppressed): one list, so the two gates cannot drift. No
+// network call may happen before this returns false.
+func autoUpgradeSuppressed(skipFlag bool) bool {
+	return skipFlag || os.Getenv(envSkipAutoUpgrade) == "1" || os.Getenv(envJustUpgraded) == "1"
+}
+
 // ShouldAutoUpgrade reports whether startup should try to install a newer release.
 func ShouldAutoUpgrade(version string, skipFlag bool) bool {
-	if skipFlag || os.Getenv(envSkipAutoUpgrade) == "1" || os.Getenv(envJustUpgraded) == "1" {
-		return false
-	}
-	return true
+	return !autoUpgradeSuppressed(skipFlag)
 }
 
 // selfUpdateAllowed reports whether the binary lives in a user-owned install
