@@ -179,6 +179,25 @@ func pacmanOwners(ctx context.Context, paths []string) map[string]pacmanOwner {
 	return parsePacmanQo(string(out))
 }
 
+// entryIsManaged reports whether pacman owns the PATH entry. The owners map
+// is keyed by the raw query paths, but pacman answers with each path's
+// realpath (its directory part canonicalised), so a PATH dir reached through
+// a symlink makes the owned line arrive under a key the raw entry never
+// matches. The canonical EvalSymlinks(dir)+base key is consulted on a raw
+// miss only — it never overrides a raw hit.
+func entryIsManaged(owners map[string]pacmanOwner, entry string) bool {
+	if _, ok := owners[entry]; ok {
+		return true
+	}
+	dir, base := filepath.Split(entry)
+	real, err := filepath.EvalSymlinks(filepath.Clean(dir))
+	if err != nil {
+		return false
+	}
+	_, ok := owners[filepath.Join(real, base)]
+	return ok
+}
+
 // shadowAuditRows builds one informational row per candidate whose managed
 // counterpart is package-owned while the PATH entry is unmanaged. Strings
 // from pacman output (<pkg>, <ver>-<rel>) must match the safe character set
@@ -190,7 +209,7 @@ func shadowAuditRows(candidates []shadowCandidate, targetOwners, entryOwners map
 		if !owned {
 			continue
 		}
-		if _, managed := entryOwners[c.entry]; managed {
+		if entryIsManaged(entryOwners, c.entry) {
 			continue
 		}
 		if !safeAURVersion.MatchString(owner.pkg) || !safeAURVersion.MatchString(owner.version) {

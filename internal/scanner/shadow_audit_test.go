@@ -89,6 +89,41 @@ type shadowExecCall struct {
 	env  []string
 }
 
+// withShadowExecRealpath is withShadowExec with pacman's realpath behaviour:
+// the owned line for a queried path is printed under the queried path's
+// canonical form (EvalSymlinks), exactly like the real pacman -Qo.
+func withShadowExecRealpath(t *testing.T, owned map[string][2]string) *[]shadowExecCall {
+	t.Helper()
+	var calls []shadowExecCall
+	orig := execCommandEnv
+	execCommandEnv = func(_ context.Context, env []string, name string, args ...string) ([]byte, error) {
+		calls = append(calls, shadowExecCall{name: name, args: args, env: env})
+		if name != binPacman || len(args) < 3 || args[0] != "-Qo" || args[1] != "--" {
+			return nil, fmt.Errorf("unexpected command: %s %v", name, args)
+		}
+		var b strings.Builder
+		unowned := false
+		for _, path := range args[2:] {
+			key := path
+			if real, err := filepath.EvalSymlinks(path); err == nil {
+				key = real
+			}
+			owner, ok := owned[key]
+			if !ok {
+				unowned = true
+				continue
+			}
+			fmt.Fprintf(&b, "%s is owned by %s %s\n", key, owner[0], owner[1])
+		}
+		if unowned {
+			return []byte(b.String()), errors.New("exit status 1")
+		}
+		return []byte(b.String()), nil
+	}
+	t.Cleanup(func() { execCommandEnv = orig })
+	return &calls
+}
+
 func assertLCallC(t *testing.T, env []string) {
 	t.Helper()
 	for _, kv := range env {
@@ -324,6 +359,43 @@ func TestPacmanOwners_parsesDespiteExit1(t *testing.T) {
 }
 
 // --- the audit driver -------------------------------------------------------
+
+// Real pacman prints the realpath of each queried path (its directory part
+// canonicalised), while the owner maps are keyed by the raw query paths: a
+// PATH dir reached through a symlink makes the owned line arrive under a
+// key the raw entry never matches, and an owned entry would be labelled
+// "(unmanaged)". The entry-ownership lookup must fall back to the
+// EvalSymlinks(dir)+base key; the raw key still wins.
+func TestRunShadowAudit_symlinkedPathDir(t *testing.T) {
+	refDir, shimDir, _ := shadowFixture(t)
+	// The PATH dir is a symlink to the real shim dir.
+	linkDir := filepath.Join(filepath.Dir(refDir), "shim-link")
+	if err := os.Symlink(shimDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	shadowWriteFile(t, filepath.Join(refDir, "tool"), true)
+	shadowWriteFile(t, filepath.Join(shimDir, "tool"), true)
+	// Emulate pacman: it answers each queried path with its realpath, so an
+	// owned line for a queried path through the symlinked dir arrives under
+	// the canonical shimDir key.
+	owned := map[string][2]string{
+		filepath.Join(refDir, "tool"):  {"tool-bin", "1.0-1"},
+		filepath.Join(shimDir, "tool"): {"tool-managed", "2.0-1"},
+	}
+	calls := withShadowExecRealpath(t, owned)
+	t.Setenv(envShadowAudit, "1")
+	t.Setenv("PATH", linkDir+string(os.PathListSeparator)+refDir)
+
+	rows := runShadowAudit(context.Background())
+	// The PATH entry IS managed (its owner answered through the symlinked
+	// dir): no row.
+	if len(rows) != 0 {
+		t.Fatalf("a managed entry behind a symlinked PATH dir must stay silent, got %+v", rows)
+	}
+	if len(*calls) != 2 {
+		t.Fatalf("expected 2 pacman -Qo calls, got %d", len(*calls))
+	}
+}
 
 func TestRunShadowAudit_rows(t *testing.T) {
 	refDir, shimDir, _ := shadowFixture(t)
