@@ -25,6 +25,17 @@ func TickCmd() tea.Cmd {
 	})
 }
 
+// EnsureTick starts the spinner chain when nothing is animating yet. Idle
+// frames stop repainting (onTick returns no follow-up cmd), so this is the one
+// place that restarts it when a scan/update/clean begins.
+func (s *State) EnsureTick() tea.Cmd {
+	if s.Ticking {
+		return nil
+	}
+	s.Ticking = true
+	return TickCmd()
+}
+
 // NeedsSpinner reports whether the UI should animate a spinner.
 func (s *State) NeedsSpinner() bool {
 	return s.Scanning || s.Updating || s.Cleaning

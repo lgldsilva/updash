@@ -209,7 +209,10 @@ func runTUI(startupRes upgrade.StartupResult) {
 }
 
 func (m *bubbleModel) Init() tea.Cmd {
-	return tea.Batch(m.state.HandleAction(tui.KeyRefresh), tui.TickCmd())
+	// startScan already starts the spinner chain through EnsureTick, so
+	// scheduling another tick here would run two chains and double the frame
+	// rate for the whole startup scan.
+	return m.state.HandleAction(tui.KeyRefresh)
 }
 
 func (m *bubbleModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -253,6 +256,26 @@ func (m *bubbleModel) onWindowSize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *bubbleModel) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// A paste (and some terminals, including Windows conhost and high-latency
+	// SSH sessions) delivers several runes in a single KeyMsg. The State key
+	// handlers take one character per event, so a batched message would be
+	// dropped — split it and feed the runes one by one.
+	if msg.Type == tea.KeyRunes && len(msg.Runes) > 1 {
+		// Batch every resulting cmd: pasting "QR code" must still quit, and
+		// two terminal commands cannot be collapsed into the last one.
+		var cmds []tea.Cmd
+		for _, r := range msg.Runes {
+			next, c := m.onKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}, Alt: msg.Alt})
+			if typed, ok := next.(*bubbleModel); ok {
+				m = typed
+			}
+			if c != nil {
+				cmds = append(cmds, c)
+			}
+		}
+		return m, tea.Batch(cmds...)
+	}
+
 	action := m.state.HandleKey(msg.String())
 	switch action {
 	case tui.KeyQuit:
@@ -270,13 +293,14 @@ func (m *bubbleModel) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
-// onTick drives the single perpetual spinner chain: it re-schedules itself
-// unconditionally, so no handler ever needs to spawn extra chains (which
-// used to multiply ticks and race the spinner ahead during scans).
+// onTick drives the single perpetual spinner chain only while work is in
+// flight: an idle dashboard repaints nothing, so the CPU stays quiet.
 func (m *bubbleModel) onTick() (tea.Model, tea.Cmd) {
-	if m.state.NeedsSpinner() {
-		m.state.AdvanceSpinner()
+	if !m.state.NeedsSpinner() {
+		m.state.Ticking = false
+		return m, nil
 	}
+	m.state.AdvanceSpinner()
 	return m, tui.TickCmd()
 }
 

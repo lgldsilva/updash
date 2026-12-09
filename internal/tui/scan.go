@@ -94,7 +94,7 @@ func (s *State) startScan() tea.Cmd {
 		program.Send(ScanFinishedMsg{Generation: generation, Elapsed: time.Since(start).Round(time.Millisecond)})
 	}()
 
-	return nil // spinner animation runs on the single tick chain (see onTick)
+	return s.EnsureTick() // spinner animation runs on the single tick chain (see onTick)
 }
 
 // rescanCategory re-probes one package manager and pushes a fresh summary

@@ -236,14 +236,14 @@ func TestHasCleanupItems(t *testing.T) {
 	}
 }
 
-func TestRenderTitle(t *testing.T) {
+func TestPageTitle(t *testing.T) {
 	s := NewWithVersion("", "")
-	output := s.renderTitle()
+	output := s.pageTitle()
 	if output == "" {
-		t.Error("renderTitle() returned empty")
+		t.Error("pageTitle() returned empty")
 	}
 	if !strings.Contains(output, "updash") {
-		t.Errorf("renderTitle missing 'updash': %s", output)
+		t.Errorf("pageTitle missing 'updash': %s", output)
 	}
 }
 
@@ -447,7 +447,7 @@ func TestRenderLogsTab_WithEntries(t *testing.T) {
 		{Message: "✓ brew: updated", Success: true},
 		{Message: "✘ npm: failed", Success: false},
 	}
-	output := s.renderLogsTab()
+	output := strings.Join(s.logLines(), "\n")
 	if output == "" {
 		t.Fatal("renderLogsTab() returned empty")
 	}
@@ -458,7 +458,7 @@ func TestRenderLogsTab_WithEntries(t *testing.T) {
 
 func TestRenderLogsTab_Empty(t *testing.T) {
 	s := NewWithVersion("", "")
-	output := s.renderLogsTab()
+	output := strings.Join(s.logLines(), "\n")
 	if !strings.Contains(output, "No log entries") {
 		t.Errorf("should show empty message: %s", output)
 	}
@@ -498,28 +498,18 @@ func TestFormatRow(t *testing.T) {
 	}
 }
 
-func TestRenderContent(t *testing.T) {
+func TestContentWindow_everyTab(t *testing.T) {
 	s := NewWithVersion("", "")
 
-	// Updates tab
-	s.ActiveTab = model.TabUpdates
-	output := s.renderContent()
-	if output == "" {
-		t.Error("renderContent() for Updates tab returned empty")
-	}
-
-	// Cleanup tab
-	s.ActiveTab = model.TabCleanup
-	output = s.renderContent()
-	if output == "" {
-		t.Error("renderContent() for Cleanup tab returned empty")
-	}
-
-	// Logs tab
-	s.ActiveTab = model.TabLogs
-	output = s.renderContent()
-	if output == "" {
-		t.Error("renderContent() for Logs tab returned empty")
+	for _, tab := range []model.TabID{model.TabUpdates, model.TabCleanup, model.TabLogs} {
+		s.ActiveTab = tab
+		lines := s.contentWindow(10)
+		if len(lines) == 0 {
+			t.Fatalf("contentWindow() empty for tab %v", tab)
+		}
+		if len(lines) > 10 {
+			t.Fatalf("contentWindow() returned %d lines for a 10-line viewport", len(lines))
+		}
 	}
 }
 
@@ -566,7 +556,7 @@ func TestRenderPassword(t *testing.T) {
 	s.ShowPassword = true
 	s.PasswordInput = "abc"
 	s.PasswordError = "wrong"
-	out := s.renderPassword()
+	out := strings.Join(append(s.passwordBody(), s.passwordInput()...), tuiNewline)
 	if !strings.Contains(out, "password") && !strings.Contains(out, "Administrator") {
 		t.Fatalf("missing password prompt: %s", out)
 	}
@@ -575,12 +565,16 @@ func TestRenderPassword(t *testing.T) {
 	}
 }
 
-func TestRenderConfirm(t *testing.T) {
+func TestConfirmOverlay_showsMessage(t *testing.T) {
 	s := NewWithVersion("", "")
+	s.Width, s.Height = 80, 24
 	s.ConfirmMsg = "Update 3 items?"
-	out := s.renderConfirm()
+	out := strings.Join(s.confirmOverlay(), tuiNewline)
 	if !strings.Contains(out, "Update 3 items?") {
 		t.Fatalf("missing confirm msg: %s", out)
+	}
+	if !strings.Contains(out, "yes") || !strings.Contains(out, "no") {
+		t.Fatalf("missing buttons: %s", out)
 	}
 }
 

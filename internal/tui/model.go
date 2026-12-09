@@ -76,10 +76,17 @@ type State struct {
 	SpinnerFrame   int    // animated spinner index
 
 	// Logs
-	Logs []model.GlobalLogEntry
+	Logs      []model.GlobalLogEntry
+	LogScroll int // viewport offset from the newest entry
+
+	// Detail overlay scroll offset
+	DetailScroll int
 
 	// Bubble Tea program (for background Send; set from main after NewProgram)
 	Program *tea.Program
+	// Ticking reports whether a spinner tick chain is already scheduled, so
+	// idle frames stop repainting instead of spinning the CPU forever.
+	Ticking bool
 
 	// Scan progress
 	ScanTotal int
@@ -181,8 +188,9 @@ func flattenSummaries(
 }
 
 // FlattenUpdateItems returns update-tab navigable items (hides up-to-date noise like agent inventory).
+// Order matches the rendered list, so the cursor index always lands on the row it highlights.
 func (s *State) FlattenUpdateItems() []*model.Item {
-	return flattenSummaries(s.Summaries, hasUpdateItems, isUpdateNavigable, s.AppliedFilter)
+	return flattenSummaries(orderForDisplay(s.Summaries), hasUpdateItems, isUpdateNavigable, s.AppliedFilter)
 }
 
 // isCleanupNavigable reports items shown and selectable on the Cleanup tab.
@@ -197,7 +205,19 @@ func isCleanupNavigable(status model.Status) bool {
 
 // FlattenCleanItems returns cleanup items visible in the Cleanup tab (same order as render).
 func (s *State) FlattenCleanItems() []*model.Item {
-	return flattenSummaries(s.CleanItems, hasCleanupItems, isCleanupNavigable, s.AppliedFilter)
+	return flattenSummaries(orderForDisplay(s.CleanItems), hasCleanupItems, isCleanupNavigable, s.AppliedFilter)
+}
+
+// itemMatchesFilter reports whether an item survives the name/category filter.
+// Navigation and rendering must use this same predicate or the cursor would
+// highlight a row it is not actually on.
+func itemMatchesFilter(it *model.Item, filter string) bool {
+	if filter == "" {
+		return true
+	}
+	f := strings.ToLower(filter)
+	return strings.Contains(strings.ToLower(it.Name), f) ||
+		strings.Contains(strings.ToLower(string(it.Category)), f)
 }
 
 // filterItems keeps items whose name or category matches the filter (case-insensitive).
@@ -206,11 +226,9 @@ func filterItems(items []*model.Item, filter string) []*model.Item {
 	if filter == "" {
 		return items
 	}
-	f := strings.ToLower(filter)
 	out := make([]*model.Item, 0, len(items))
 	for _, it := range items {
-		if strings.Contains(strings.ToLower(it.Name), f) ||
-			strings.Contains(strings.ToLower(string(it.Category)), f) {
+		if itemMatchesFilter(it, filter) {
 			out = append(out, it)
 		}
 	}

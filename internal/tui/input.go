@@ -38,10 +38,10 @@ func (s *State) handleOverlayKey(key string) (action KeyAction, handled bool) {
 		// Any key dismisses the help overlay; Esc is the explicit close.
 		return KeyHelp, true
 	case s.ShowDetail:
-		// Enter/Esc close the detail view; other keys are ignored.
 		if key == "enter" || key == "esc" {
 			return KeyDetail, true
 		}
+		s.scrollDetailKey(key)
 		return KeyNone, true
 	case s.ShowFilter:
 		return s.handleFilterKey(key), true
@@ -51,6 +51,38 @@ func (s *State) handleOverlayKey(key string) (action KeyAction, handled bool) {
 		return s.handleConfirmKey(key), true
 	}
 	return KeyNone, false
+}
+
+// scrollDetailKey scrolls the detail overlay so long update logs stay
+// reachable inside a fixed-height frame.
+func (s *State) scrollDetailKey(key string) {
+	switch key {
+	case "up", "k":
+		s.scrollDetail(-1)
+	case "down", "j":
+		s.scrollDetail(1)
+	case "pgup":
+		s.scrollDetail(-s.detailPageSize())
+	case "pgdown":
+		s.scrollDetail(s.detailPageSize())
+	case "home":
+		s.DetailScroll = 0
+	case "end":
+		s.DetailScroll = s.detailMaxScroll()
+	}
+}
+
+func (s *State) scrollDetail(delta int) {
+	s.DetailScroll = clampInt(s.DetailScroll+delta, 0, s.detailMaxScroll())
+}
+
+// detailPageSize is how many overlay lines scroll per PgUp/PgDown.
+func (s *State) detailPageSize() int {
+	n := s.bodyHeight() - 2
+	if n < 3 {
+		return 3
+	}
+	return n
 }
 
 // handleContextKey resolves keys whose meaning depends on state: Esc cancels
@@ -65,6 +97,12 @@ func (s *State) handleContextKey(key string) (action KeyAction, handled bool) {
 		if s.AppliedFilter != "" {
 			return KeyFilterCancel, true
 		}
+	case "left":
+		s.prevTab()
+		return KeyTab, true
+	case "right":
+		s.nextTab()
+		return KeyTab, true
 	case "a", "A":
 		switch s.ActiveTab {
 		case model.TabCleanup:
@@ -175,12 +213,12 @@ func (s *State) HandleAction(action KeyAction) tea.Cmd {
 
 // syncActions are the actions that only mutate State (no async tea.Cmd).
 var syncActions = map[KeyAction]func(*State){
-	KeyUp:             func(s *State) { s.moveCursor(-1) },
-	KeyDown:           func(s *State) { s.moveCursor(1) },
-	KeyPageUp:         func(s *State) { s.moveCursor(-s.pageSize()) },
-	KeyPageDown:       func(s *State) { s.moveCursor(s.pageSize()) },
-	KeyHome:           func(s *State) { s.moveCursorTo(0) },
-	KeyEnd:            func(s *State) { s.moveCursorTo(len(s.CurrentItems()) - 1) },
+	KeyUp:             func(s *State) { s.moveVertical(-1) },
+	KeyDown:           func(s *State) { s.moveVertical(1) },
+	KeyPageUp:         func(s *State) { s.moveVertical(-s.pageSize()) },
+	KeyPageDown:       func(s *State) { s.moveVertical(s.pageSize()) },
+	KeyHome:           func(s *State) { s.moveVerticalTo(0) },
+	KeyEnd:            func(s *State) { s.moveVerticalTo(s.verticalMax()) },
 	KeySelect:         (*State).toggleSelection,
 	KeySelectAll:      func(s *State) { s.setSelectionAll(true) },
 	KeySelectNone:     func(s *State) { s.setSelectionAll(false) },
@@ -195,6 +233,53 @@ var syncActions = map[KeyAction]func(*State){
 	KeyFilterSubmit:   (*State).applyFilter,
 	KeyFilterCancel:   (*State).clearFilter,
 	KeyCancel:         (*State).cancelIfBusy,
+}
+
+// moveVertical routes Up/Down to the visible list: the Logs tab scrolls its
+// log viewport, item tabs move the selection cursor.
+func (s *State) moveVertical(delta int) {
+	if s.ActiveTab == model.TabLogs {
+		s.scrollLogs(delta)
+		return
+	}
+	s.moveCursor(delta)
+}
+
+// moveVerticalTo is Home/End for the visible list.
+func (s *State) moveVerticalTo(pos int) {
+	if s.ActiveTab == model.TabLogs {
+		s.LogScroll = clampInt(pos, 0, s.verticalMax())
+		return
+	}
+	s.moveCursorTo(pos)
+}
+
+// verticalMax is the furthest scroll position for the active tab.
+func (s *State) verticalMax() int {
+	if s.ActiveTab == model.TabLogs {
+		return s.logMaxScroll()
+	}
+	return len(s.CurrentItems()) - 1
+}
+
+func (s *State) scrollLogs(delta int) {
+	s.LogScroll = clampInt(s.LogScroll+delta, 0, s.logMaxScroll())
+}
+
+// nextTab/prevTab cycle through the tab order.
+func (s *State) nextTab() { s.setTab(s.ActiveTab + 1) }
+
+func (s *State) prevTab() { s.setTab(s.ActiveTab - 1) }
+
+func (s *State) setTab(tab model.TabID) {
+	if tab > model.TabLogs {
+		tab = model.TabUpdates
+	}
+	if tab < model.TabUpdates {
+		tab = model.TabLogs
+	}
+	s.ActiveTab = tab
+	s.ClampCursor()
 }
 
 // unlessBusy runs an update/clean action only when no operation is running;

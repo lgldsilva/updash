@@ -133,7 +133,8 @@ func (s *State) moveCursorTo(pos int) {
 }
 
 func (s *State) pageSize() int {
-	n := s.maxListLines() - 2
+	_, listH, _ := s.sections()
+	n := listH - 1
 	if n < 3 {
 		return 3
 	}
@@ -180,6 +181,7 @@ func (s *State) toggleDetail() {
 	if s.ShowDetail {
 		s.ShowDetail = false
 		s.DetailItem = nil
+		s.DetailScroll = 0
 		return
 	}
 	items := s.CurrentItems()
@@ -187,6 +189,7 @@ func (s *State) toggleDetail() {
 		return
 	}
 	s.DetailItem = items[s.Cursor]
+	s.DetailScroll = 0
 	s.ShowDetail = true
 }
 
@@ -500,7 +503,7 @@ func (s *State) startUpdateAll(groups []*preparedUpdateGroup, program *tea.Progr
 			rescanCategory(env.ctx, env.platform, program, env.generation, group.source.Category, false)
 		}
 	}()
-	return nil // spinner animation runs on the single tick chain (see onTick)
+	return s.EnsureTick() // spinner animation runs on the single tick chain (see onTick)
 }
 
 // runUpdateGroup runs one category batch on the worker goroutine. It only
@@ -865,7 +868,7 @@ func (s *State) startCleanSelected(items []*model.Item, program *tea.Program) te
 			rescanCategory(env.ctx, env.platform, program, env.generation, target.item.Category, true)
 		}
 	}()
-	return nil // spinner animation runs on the single tick chain (see onTick)
+	return s.EnsureTick() // spinner animation runs on the single tick chain (see onTick)
 }
 
 func cleanOneItem(env workerEnv, it *model.Item, source SourceIdentity, i, total int, program *tea.Program) (freed int64, failed int) {
