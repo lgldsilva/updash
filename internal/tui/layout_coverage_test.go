@@ -197,16 +197,16 @@ func TestTermWidth_default(t *testing.T) {
 	if s.termWidth() != defaultTermWidth {
 		t.Fatalf("default term %d", s.termWidth())
 	}
-	if s.maxListLines() < 6 {
-		t.Fatal("maxListLines")
+	if s.bodyHeight() < 1 {
+		t.Fatal("bodyHeight")
 	}
 	s.Height = 5
-	if s.maxListLines() != 6 {
-		t.Fatalf("min height lines %d", s.maxListLines())
+	if s.bodyHeight() != 1 {
+		t.Fatalf("tiny height body=%d want 1", s.bodyHeight())
 	}
 	s.Height = 50
-	if s.maxListLines() < 6 {
-		t.Fatal("tall")
+	if s.bodyHeight() != 50-frameChrome {
+		t.Fatalf("tall body=%d", s.bodyHeight())
 	}
 }
 

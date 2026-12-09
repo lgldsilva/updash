@@ -94,10 +94,9 @@ var (
 			Padding(0, 1).
 			Bold(true)
 
-	// Confirmation dialog
+	// Confirmation dialog. No margins: inside an exact-height frame every
+	// margin line is a shift that can push the dialog footer off-screen.
 	ConfirmStyle = lipgloss.NewStyle().
 			Foreground(ColorYellow).
-			Bold(true).
-			MarginTop(1).
-			MarginBottom(1)
+			Bold(true)
 )

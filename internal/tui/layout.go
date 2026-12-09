@@ -87,17 +87,6 @@ func (s *State) contentWidth() int {
 	return cw
 }
 
-func (s *State) maxListLines() int {
-	if s.Height <= 0 {
-		return 40
-	}
-	lines := s.Height - 14
-	if lines < 6 {
-		return 6
-	}
-	return lines
-}
-
 type layoutMetrics struct {
 	width    int
 	gutter   int
@@ -395,15 +384,26 @@ func (s *State) frame(content string) string {
 	pad := strings.Repeat(tuiSpace, framePadX)
 	innerW := boxW - 2
 
+	// Defence in depth: even if a caller forgets the viewport, never paint
+	// more lines than the terminal can show (that is what scrolled the title
+	// and the bottom border off-screen).
+	contentLines := strings.Split(content, tuiNewline)
+	if max := s.bodyHeight(); len(contentLines) > max {
+		contentLines = contentLines[:max]
+	}
+
 	var b strings.Builder
 	b.WriteString(paintEdgeRow("╭", "─", "╮", boxW, border))
 	b.WriteByte('\n')
 
+	pads := s.chromeHeight() == frameChrome
 	empty := strings.Repeat(tuiSpace, innerW)
-	b.WriteString(paintFrameLine(empty, boxW, border))
-	b.WriteByte('\n')
+	if pads {
+		b.WriteString(paintFrameLine(empty, boxW, border))
+		b.WriteByte('\n')
+	}
 
-	for _, raw := range strings.Split(content, tuiNewline) {
+	for _, raw := range contentLines {
 		// Content only (no borders here). fitLine must never run on a full frame row.
 		line := fitLine(raw, cw)
 		if visibleWidth(line) != cw {
@@ -414,11 +414,21 @@ func (s *State) frame(content string) string {
 		b.WriteByte('\n')
 	}
 
-	b.WriteString(paintFrameLine(empty, boxW, border))
-	b.WriteByte('\n')
+	if pads {
+		b.WriteString(paintFrameLine(empty, boxW, border))
+		b.WriteByte('\n')
+	}
 	b.WriteString(paintEdgeRow("╰", "─", "╯", boxW, border))
 
 	out := b.String()
+	// A box needs at least three rows; below that, show what can be shown
+	// instead of scrolling the terminal.
+	if maxLines := s.termHeight(); maxLines < 3 {
+		lines := strings.Split(out, "\n")
+		if len(lines) > maxLines {
+			out = strings.Join(lines[:maxLines], "\n")
+		}
+	}
 	s.debugFrame("frame", s.termWidth(), cw, boxW, out)
 	return out
 }

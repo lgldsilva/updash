@@ -59,7 +59,7 @@ func TestRenderItem_AgyInfoShowsUpdateNote(t *testing.T) {
 		t.Fatalf("row = %s", out)
 	}
 	s.DetailItem = item
-	detail := s.renderDetail()
+	detail := strings.Join(s.detailContentLines(), "\n")
 	if !strings.Contains(detail, "agy update") {
 		t.Fatalf("detail = %s", detail)
 	}

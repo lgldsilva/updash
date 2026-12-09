@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/bubbletea"
 	"github.com/lgldsilva/updash/internal/cli"
 	"github.com/lgldsilva/updash/internal/model"
 	"github.com/lgldsilva/updash/internal/tui"
@@ -98,5 +99,104 @@ func TestBubbleModel_ScanInfoIsNotLoggedAsSuccess(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(state.LastSummary), "non-affirmative") {
 		t.Fatalf("info-only scan summary must be non-affirmative: %q", state.LastSummary)
+	}
+}
+
+// A paste arrives as one KeyMsg carrying several runes. The filter input must
+// receive every character instead of silently dropping the whole batch (this
+// also covers Windows conhost and high-latency SSH delivery).
+func TestBubbleModel_PasteIntoFilterKeepsEveryRune(t *testing.T) {
+	state := tui.NewWithVersion("", "")
+	m := &bubbleModel{state: state}
+
+	if _, cmd := m.onKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}}); cmd != nil {
+		t.Fatalf("filter toggle should not return a cmd")
+	}
+	if !state.ShowFilter {
+		t.Fatal("filter bar did not open")
+	}
+
+	_, _ = m.onKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("code")})
+	if state.FilterInput != "code" {
+		t.Fatalf("pasted runes dropped: FilterInput = %q, want %q", state.FilterInput, "code")
+	}
+}
+
+// A multi-rune message must not be mistaken for a named key ("enter", "up").
+func TestBubbleModel_PasteDoesNotTriggerNamedKeys(t *testing.T) {
+	state := tui.NewWithVersion("", "")
+	state.Summaries = []*model.SourceSummary{{
+		Category: model.CatBrew, Label: "Homebrew",
+		Items: []*model.Item{{Name: "btop", Category: model.CatBrew, Status: model.StatusOutdated}},
+	}}
+	m := &bubbleModel{state: state}
+
+	// "enter" typed as five separate runes opens the detail only via the real
+	// Enter key, never by pasted text.
+	_, _ = m.onKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("enter")})
+	if state.ShowDetail {
+		t.Fatal("pasted text must not open the detail overlay")
+	}
+}
+
+// Init must not schedule a tick chain: startScan starts it through EnsureTick,
+// and two chains double the frame rate for the whole startup scan.
+func TestInit_doesNotScheduleASecondTickChain(t *testing.T) {
+	state := tui.NewWithVersion("", "")
+	m := &bubbleModel{state: state}
+	if cmd := m.Init(); cmd != nil {
+		t.Fatal("Init returned a cmd without a program; the tick chain belongs to startScan")
+	}
+}
+
+// onTick stops repainting when nothing is animating and keeps ticking while a
+// scan runs.
+func TestOnTick_stopsWhenIdle(t *testing.T) {
+	state := tui.NewWithVersion("", "")
+	state.Ticking = true
+	m := &bubbleModel{state: state}
+	if _, cmd := m.onTick(); cmd != nil {
+		t.Fatal("idle tick must not reschedule itself")
+	}
+	if state.Ticking {
+		t.Fatal("Ticking must be cleared so the next operation restarts the chain")
+	}
+}
+
+func TestOnTick_keepsTickingDuringScan(t *testing.T) {
+	state := tui.NewWithVersion("", "")
+	state.Scanning = true
+	state.Ticking = true
+	m := &bubbleModel{state: state}
+	before := state.SpinnerFrame
+	if _, cmd := m.onTick(); cmd == nil {
+		t.Fatal("active scan needs the next tick")
+	}
+	if state.SpinnerFrame == before {
+		t.Fatal("spinner did not advance")
+	}
+}
+
+// A paste must keep every command it produces: with the old "last cmd wins"
+// accumulation, a paste with two quit runes returned a single QuitMsg instead
+// of a batch, and a later refresh cmd could drop the quit entirely.
+func TestPasteKeepsEveryCommand(t *testing.T) {
+	state := tui.NewWithVersion("", "")
+	m := &bubbleModel{state: state}
+	_, cmd := m.onKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("qq")})
+	if cmd == nil {
+		t.Fatal("paste containing q returned no cmd")
+	}
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("pasted runes were not batched: %T", cmd())
+	}
+	if len(batch) != 2 {
+		t.Fatalf("batch has %d cmds, want 2 (one per quit rune)", len(batch))
+	}
+	for i, c := range batch {
+		if _, ok := c().(tea.QuitMsg); !ok {
+			t.Fatalf("batch[%d] is not a quit command", i)
+		}
 	}
 }
