@@ -29,7 +29,9 @@ func gitIn(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-c", "core.fsmonitor=false"}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "HOME="+os.Getenv("HOME"))
+	// The production allowlist drops GIT_DIR and friends, which a git hook
+	// exports and which would redirect the fixture to the real repository.
+	cmd.Env = gitEnv(os.Environ())
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
