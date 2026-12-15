@@ -50,7 +50,8 @@ func TestDockerEphemeral_StopThenRemoveSequence(t *testing.T) {
 	t.Setenv(fakeStdoutEnv, "abc123\tsweep-corp-platform-9\t2 days\n")
 	log := recordExec(t)
 
-	item := &model.Item{Name: "docker ephemeral-reap", Category: model.CatDockerClean}
+	item := &model.Item{Name: "docker ephemeral-reap", Category: model.CatDockerClean,
+		Details: []string{"sweep-corp-platform-9 (abc123)"}}
 	r := cleanDockerEphemeral(context.Background(), item, SilentOptions())
 	if !r.Success {
 		t.Fatalf("expected success, got %+v (out=%q)", r, r.Output)

@@ -56,17 +56,37 @@ func TestSupersededReleasesKeepsCurrentSymlinkTarget(t *testing.T) {
 	}
 }
 
-func TestSupersededReleasesWithoutCurrentKeepsNewest(t *testing.T) {
+// TestSupersededReleasesWithoutCurrentPreservesAll is the D7 regression: the
+// old fallback ("newest by mtime is in use") could delete the release that
+// a CLI was actually running when no current link exists.
+func TestSupersededReleasesWithoutCurrentPreservesAll(t *testing.T) {
 	dir := t.TempDir()
 	t0 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	release(t, dir, "grok-1.0.67", 5, t0)
 	release(t, dir, "grok-1.0.70", 5, t0.Add(time.Hour))
-	got, _, err := SupersededReleases(dir)
+	got, total, err := SupersededReleases(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"grok-1.0.67"}; !equal(names(got), want) {
-		t.Fatalf("got %v want %v", names(got), want)
+	if len(got) != 0 || total != 0 {
+		t.Fatalf("no current link must keep everything: got %v total=%d", names(got), total)
+	}
+	kept, err := PreservedWithoutCurrent(dir)
+	if err != nil || kept != 2 {
+		t.Fatalf("PreservedWithoutCurrent=%d err=%v want 2", kept, err)
+	}
+}
+
+func TestPreservedWithoutCurrentWhenLinked(t *testing.T) {
+	dir := t.TempDir()
+	t0 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	release(t, dir, "a", 1, t0)
+	release(t, dir, "b", 1, t0.Add(time.Hour))
+	if err := os.Symlink(filepath.Join(dir, "b"), filepath.Join(filepath.Dir(dir), CurrentLink)); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := PreservedWithoutCurrent(dir); err != nil || kept != 0 {
+		t.Fatalf("linked dir: kept=%d err=%v want 0", kept, err)
 	}
 }
 
@@ -84,8 +104,8 @@ func TestSupersededReleasesIgnoresCurrentOutsideDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"a"}; !equal(names(got), want) {
-		t.Fatalf("current outside dir must fall back to newest: got %v", names(got))
+	if len(got) != 0 {
+		t.Fatalf("current outside dir must not select a release to delete: got %v", names(got))
 	}
 }
 
@@ -129,4 +149,17 @@ func equal(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestPreservedWithoutCurrentEdges(t *testing.T) {
+	if kept, err := PreservedWithoutCurrent(filepath.Join(t.TempDir(), "missing")); err != nil || kept != 0 {
+		t.Fatalf("missing dir: kept=%d err=%v", kept, err)
+	}
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PreservedWithoutCurrent(file); err == nil {
+		t.Fatal("a regular file is not a releases dir: error must propagate")
+	}
 }

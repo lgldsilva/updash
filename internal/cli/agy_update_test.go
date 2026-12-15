@@ -257,9 +257,9 @@ func agyInfoSummary() *model.SourceSummary {
 func installAgyScan(t *testing.T) {
 	t.Helper()
 	fakeScan(nil, nil)
-	runScannerAll = func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
+	scopedFake(func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
 		return []*model.SourceSummary{agyInfoSummary()}
-	}
+	})
 }
 
 func writeFakeAgy(t *testing.T, updateStdout string, updateExit int) string {

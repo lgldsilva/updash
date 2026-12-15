@@ -11,32 +11,19 @@ import (
 // release in use: <dir>/../current -> <dir>/<release>.
 const CurrentLink = "current"
 
-// ReleaseInUse returns the basename of the release to keep in dir: the target of the
-// sibling "current" symlink when it points inside dir, otherwise the newest entry by
-// mtime. Empty when dir has no entries.
+// ReleaseInUse returns the basename of the release a valid "current" link
+// (<dir>/../current) points at, or "" when there is no such link. Without a
+// link nothing is known to be in use, so the caller must keep every release:
+// the newest-by-mtime guess could delete the release a CLI is running.
+// An unreadable or non-directory dir is an error.
 func ReleaseInUse(dir string) (string, error) {
 	if keep, ok := currentTarget(dir); ok {
 		return keep, nil
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", nil
-		}
+	if _, err := os.ReadDir(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	var newest string
-	var newestMod int64
-	for _, e := range entries {
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		if mod := info.ModTime().UnixNano(); newest == "" || mod > newestMod {
-			newest, newestMod = e.Name(), mod
-		}
-	}
-	return newest, nil
+	return "", nil
 }
 
 // currentTarget resolves <dir>/../current; ok only when it lands directly in dir.
@@ -53,10 +40,10 @@ func currentTarget(dir string) (string, bool) {
 	return filepath.Base(target), true
 }
 
-// SupersededReleases lists every entry of dir except the release in use
-// (ReleaseInUse). Self-updaters (Codex app-server, Copilot pkg, Grok downloads)
-// keep every version they ever installed, a few hundred MB each. A missing dir or
-// one with a single entry yields nothing.
+// SupersededReleases lists every entry of dir except the release a valid
+// current link points at (ReleaseInUse). Without a valid link it lists nothing
+// (fail-closed, D7). Self-updaters (Codex app-server, Copilot pkg, Grok
+// downloads) keep every version they ever installed, a few hundred MB each.
 func SupersededReleases(dir string) ([]PathCandidate, int64, error) {
 	keep, err := ReleaseInUse(dir)
 	if err != nil || keep == "" {
@@ -78,4 +65,20 @@ func SupersededReleases(dir string) ([]PathCandidate, int64, error) {
 		total += size
 	}
 	return out, total, nil
+}
+
+// PreservedWithoutCurrent returns how many entries of dir are kept only
+// because no valid current link names one of them (0 when linked or empty).
+func PreservedWithoutCurrent(dir string) (int, error) {
+	if _, ok := currentTarget(dir); ok {
+		return 0, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return len(entries), nil
 }

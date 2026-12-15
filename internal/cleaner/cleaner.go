@@ -33,16 +33,21 @@ type Result struct {
 func CleanAllWithOptions(ctx context.Context, items []*model.Item, opts Options) []*Result {
 	var results []*Result
 	for _, it := range items {
-		itemCtx, cancel := context.WithTimeout(ctx, ItemTimeout(it))
-		results = append(results, CleanOne(itemCtx, it, opts))
-		cancel()
+		results = append(results, CleanOne(ctx, it, opts))
 	}
 	return results
 }
 
-// CleanOne cleans a single item.
+// CleanOne cleans a single item. An item the user cancelled before it starts
+// is not started. A running item is not killed by the cancel: its commands
+// finish, but the next command or path does not start. The item timeout applies.
 func CleanOne(ctx context.Context, item *model.Item, opts Options) *Result {
-	return cleanOne(ctx, item, opts)
+	if err := gateErr(ctx); err != nil {
+		return notStarted(item, err)
+	}
+	run, cancel := runContext(ctx, ItemTimeout(item))
+	defer cancel()
+	return cleanOne(run, item, opts)
 }
 
 func cleanOne(ctx context.Context, item *model.Item, opts Options) *Result {
@@ -75,9 +80,9 @@ func cleanOne(ctx context.Context, item *model.Item, opts Options) *Result {
 // (argv without sudo). Pure routing — no I/O.
 func pacmanCleanCmdForItem(name string) []string {
 	switch {
-	case strings.HasPrefix(name, "pacman-orphans"):
-		return []string{"bash", "-c",
-			`orphans=$(pacman -Qtdq); if [ -n "$orphans" ]; then echo "$orphans" | pacman -Rns - --noconfirm; else echo "no orphans"; fi`}
+	case name == namePacmanOrphans:
+		// Orphans are removed by name in packages.go, never by a cache command.
+		return nil
 	case strings.HasPrefix(name, "pacman"):
 		return []string{"paccache", "-rk2"}
 	case strings.HasPrefix(name, "yay"):
@@ -94,24 +99,44 @@ func pacmanCleanNeedsRoot(name string) bool {
 	return strings.HasPrefix(name, "pacman")
 }
 
-// cleanCache handles general cache cleanup.
+// cleanCache routes a cache or package item. Package items are matched by
+// exact name first: a prefix would send apt-autoremove and pacman-orphans to
+// the cache commands (C5, C7).
 func cleanCache(ctx context.Context, item *model.Item, opts Options) *Result {
+	if run := packageCleaner(item.Name); run != nil {
+		return run(ctx, item, opts)
+	}
+	return cleanToolCache(ctx, item, opts)
+}
+
+type itemCleaner func(context.Context, *model.Item, Options) *Result
+
+// packageCleaner returns the handler for a package or system item, or nil.
+func packageCleaner(name string) itemCleaner {
+	switch {
+	case name == nameAptCache:
+		return cleanAptCache
+	case name == nameAptAutoremove:
+		return cleanAptAutoremove
+	case name == namePacmanOrphans:
+		return cleanPacmanOrphans
+	case name == nameSnapRetain:
+		return cleanSnapRetain
+	case strings.HasPrefix(name, "pacman"), strings.HasPrefix(name, "yay"):
+		return cleanPacman
+	}
+	return nil
+}
+
+// cleanToolCache handles the brew, go, npm and Windows caches.
+func cleanToolCache(ctx context.Context, item *model.Item, opts Options) *Result {
 	switch {
 	case strings.HasPrefix(item.Name, "brew"):
-		return runCmd(ctx, item, opts, "brew", "cleanup", "-s")
-	case strings.HasPrefix(item.Name, "apt"):
-		return runMultiElevatedCmd(ctx, item, opts,
-			[]string{"apt-get", "autoremove", "-y"},
-			[]string{"apt-get", "autoclean"},
-		)
+		return runCmdWithBuilder(ctx, item, brewCleanCmd(ctx), opts)
 	case strings.HasPrefix(item.Name, "go"):
-		return runCmd(ctx, item, opts, "go", cleanCommand, "-cache")
+		return runCmd(ctx, item, opts, goCacheArgv[0], goCacheArgv[1:]...)
 	case strings.HasPrefix(item.Name, cleanerNpm):
 		return cleanNpm(ctx, item, opts)
-	case strings.HasPrefix(item.Name, "snap"):
-		return runElevatedCmd(ctx, item, opts, "snap", "set", "system", "refresh.retain=2")
-	case strings.HasPrefix(item.Name, "pacman-orphans"), strings.HasPrefix(item.Name, "pacman"), strings.HasPrefix(item.Name, "yay"):
-		return cleanPacman(ctx, item, opts)
 	case strings.HasPrefix(item.Name, "win"):
 		return cleanWindowsCache(ctx, item, opts)
 	default:
@@ -121,6 +146,21 @@ func cleanCache(ctx context.Context, item *model.Item, opts Options) *Result {
 			Output:  fmt.Sprintf("%s: cleaned", item.Name),
 		}
 	}
+}
+
+// cleanAptCache only autocleans the package cache; removing packages is
+// apt-autoremove's job, behind its own opt-in (C5).
+func cleanAptCache(ctx context.Context, item *model.Item, opts Options) *Result {
+	return runMultiElevatedCmd(ctx, item, opts, aptCacheArgv)
+}
+
+// cleanSnapRetain changes the snap refresh policy with sudo, so it needs its
+// own opt-in (C8).
+func cleanSnapRetain(ctx context.Context, item *model.Item, opts Options) *Result {
+	if !config.SnapRetainEnabled() {
+		return optOutResult(item, msgSnapOptIn)
+	}
+	return runElevatedCmd(ctx, item, opts, snapRetainArgv[0], snapRetainArgv[1:]...)
 }
 
 // cleanPacman runs the pacman/yay cache and orphan cleanup commands.
@@ -143,6 +183,7 @@ const (
 )
 
 // cleanSDKMAN removes old SDKMAN versions, keeping only the latest per major.
+// It removes only the versions the scan listed in item.Paths.
 func cleanSDKMAN(ctx context.Context, item *model.Item, opts Options) *Result {
 	parts := strings.Fields(item.Name)
 	if len(parts) < 2 {
@@ -166,12 +207,23 @@ func cleanSDKMAN(ctx context.Context, item *model.Item, opts Options) *Result {
 		return &Result{Item: item, Success: false, Error: "refusing SDKMAN cleanup: cannot identify the sdk default (current is not a symlink)"}
 	}
 	removals := sdkmanRemovals(entries, major, item.CurrentVer, defaultVer)
+	removals = scopedVersions(verDir, removals, item.Paths)
 	if len(removals) == 0 {
 		return &Result{Item: item, Success: true, Output: fmt.Sprintf("%s %s: nothing to remove", candidate, major)}
 	}
+	return sdkmanRemoveVersions(ctx, item, candidate, verDir, removals, opts)
+}
+
+// sdkmanRemoveVersions uninstalls removals one by one. Once the user cancelled,
+// the versions not yet reached stay installed and the result says so.
+func sdkmanRemoveVersions(ctx context.Context, item *model.Item, candidate, verDir string, removals []string, opts Options) *Result {
 	var allOutput strings.Builder
 	var freed int64
-	for _, ver := range removals {
+	for i, ver := range removals {
+		if err := gateErr(ctx); err != nil {
+			item.Status = model.StatusError
+			return &Result{Item: item, Success: false, Error: cancelledLeft(len(removals) - i), Output: allOutput.String(), BytesFreed: freed}
+		}
 		size := retention.DirSize(filepath.Join(verDir, ver))
 		if err := sdkUninstallOne(ctx, candidate, ver, opts, &allOutput); err != nil {
 			item.Status = model.StatusError
@@ -228,69 +280,11 @@ func sdkUninstallOne(ctx context.Context, candidate, ver string, opts Options, o
 // CLI args come from config.Docker*PruneArgs (pure policy, unit-tested).
 // Builder mode (age|all): see UPDASH_DOCKER_BUILDER_MODE — "all" for CI/homelab.
 func cleanDocker(ctx context.Context, item *model.Item, opts Options) *Result {
+	if isVolumeItem(item.Name) && !config.DockerVolumePruneEnabled() {
+		// Volumes hold data (databases, uploads). Without the opt-in nothing is pruned (C8).
+		return optOutResult(item, msgVolumeOptIn)
+	}
 	return runCmd(ctx, item, opts, cleanerDocker, dockerPruneArgsForItem(item.Name)...)
-}
-
-// cleanDockerEphemeral reaps running ephemeral/test containers that leaked
-// past their TTL (issue #107): `docker container prune` only touches
-// exited/dead containers, so CI/E2E leftovers in `Up` state survive forever.
-// Opt-in by name patterns (config.DockerEphemeralPatterns); a match must also
-// be older than config.DockerEphemeralMaxHours so live job runs are spared.
-func cleanDockerEphemeral(ctx context.Context, item *model.Item, opts Options) *Result {
-	_ = opts // reserved: verbose listing of spared containers
-	patterns := config.DockerEphemeralPatterns()
-	if len(patterns) == 0 {
-		item.Status = model.StatusInfo
-		return &Result{Item: item, Success: true, Output: "ephemeral reap disabled (set UPDASH_DOCKER_EPHEMERAL_PATTERNS to opt in)"}
-	}
-	maxAge := time.Duration(config.DockerEphemeralMaxHours()) * time.Hour
-	// RunningFor is human ("2 days", "3 hours") — use StartedAt for arithmetic.
-	out, err := commandContext(ctx, cleanerDocker, "ps", "--filter", "status=running",
-		"--format", "{{.ID}}\t{{.Names}}\t{{.RunningFor}}").CombinedOutput()
-	if err != nil {
-		// No docker or daemon down — same soft handling as container-logs.
-		item.Status = model.StatusInfo
-		return &Result{Item: item, Success: true, Output: "docker unavailable: " + err.Error()}
-	}
-	var b strings.Builder
-	reaped, failures := 0, 0
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if line == "" {
-			continue
-		}
-		id, name, runningFor, ok := splitDockerPSLine(line)
-		if !ok {
-			failures++
-			fmt.Fprintf(&b, "skip: unparsable ps line %q\n", line)
-			continue
-		}
-		if !matchesAnyPattern(name, patterns) {
-			continue
-		}
-		age, ageErr := parseDockerRunningFor(runningFor)
-		if ageErr != nil || age < maxAge {
-			continue // fresh run of the same job, or unknown format: leave it
-		}
-		if _, err := commandContext(ctx, cleanerDocker, "stop", "-t", "10", id).CombinedOutput(); err != nil {
-			failures++
-			fmt.Fprintf(&b, "failed to stop %s (%s): %v\n", name, id, err)
-			continue
-		}
-		if _, err := commandContext(ctx, cleanerDocker, "rm", id).CombinedOutput(); err != nil {
-			failures++
-			fmt.Fprintf(&b, "failed to remove %s (%s): %v\n", name, id, err)
-			continue
-		}
-		reaped++
-		fmt.Fprintf(&b, "reaped %s (%s, up %s)\n", name, id, runningFor)
-	}
-	if failures > 0 {
-		item.Status = model.StatusError
-		return &Result{Item: item, Success: false, Error: errCleanupIncomplete, Output: b.String()}
-	}
-	item.Status = model.StatusCleaned
-	item.Freed = "0B"
-	return &Result{Item: item, Success: true, Output: b.String()}
 }
 
 // splitDockerPSLine parses "<id>\t<names>\t<running-for>".
@@ -370,205 +364,15 @@ func dockerPruneArgsForItem(name string) []string {
 	}
 }
 
-// cleanHomelab applies retention policies for logs, caches, AI outputs, and disk pressure.
-func cleanHomelab(ctx context.Context, item *model.Item, opts Options) *Result {
-	switch {
-	case item.Name == "dev-cache:projects-builds":
-		return cleanProjectBuildsPaths(ctx, item, config.DevCacheMaxDays())
-	case strings.HasPrefix(item.Name, "dev-cache:"),
-		strings.HasPrefix(item.Name, "ai-output:"),
-		strings.HasPrefix(item.Name, "host-logs:"):
-		return cleanAgePaths(item, ageDaysForHomelab(item.Name))
-	case strings.HasPrefix(item.Name, "ai-releases:"):
-		return cleanSupersededReleases(item)
-	case item.Name == "container-logs":
-		return cleanContainerLogs(ctx, item, opts)
-	case item.Name == "disk-pressure":
-		// Aggressive prune: ignore long retention, drop unused aggressively.
-		return runCmd(ctx, item, opts, cleanerDocker, "system", "prune", "-af")
-	default:
-		return &Result{Item: item, Success: true, Output: item.Name + ": nothing to do"}
-	}
+// rootNote explains a permission wall on container logs (C11). It names the
+// daemon setting that caps growth; it does not suggest running updash as root.
+func rootNote(n int) string {
+	return fmt.Sprintf("%d log(s) need root to truncate; cap their growth with the Docker daemon's json-file log-opts max-size instead\n", n)
 }
 
-func cleanProjectBuildsPaths(ctx context.Context, item *model.Item, maxDays int) *Result {
-	if !config.DevProjectsCleanEnabled() {
-		// Defense in depth: never remove project build paths without opt-in,
-		// even if a crafted item reaches the cleaner. Non-affirmative status:
-		// nothing was cleaned, this is policy information only.
-		item.Status = model.StatusInfo
-		return &Result{Item: item, Success: true, Output: "projects-builds cleanup disabled (set UPDASH_DEV_PROJECTS_CLEAN=1 to opt in)"}
-	}
-	root := item.PackageID
-	if root == "" {
-		item.Status = model.StatusError
-		return &Result{Item: item, Success: false, Error: "missing projects path"}
-	}
-	cands, _, partialErrs, err := retention.CollectProjectBuildPaths(ctx, root, maxDays, time.Now())
-	if err != nil {
-		item.Status = model.StatusError
-		return &Result{Item: item, Success: false, Error: err.Error()}
-	}
-	// Zero candidates plus unreadable projects is not a clean no-op: the scan
-	// cannot prove those trees were empty.
-	if len(cands) == 0 && len(partialErrs) > 0 {
-		item.Status = model.StatusError
-		return &Result{Item: item, Success: false, Error: "cleanup scan incomplete", Output: strings.Join(partialErrs, "\n")}
-	}
-	return removeRetentionPaths(item, cands, "nothing older than retention", "removed %d project build path(s)\n", partialErrs)
-}
-
-// cleanSupersededReleases recomputes the old releases at clean time (the scan may be
-// stale) and never touches the release in use.
-func cleanSupersededReleases(item *model.Item) *Result {
-	dir := item.PackageID
-	if dir == "" {
-		item.Status = model.StatusError
-		return &Result{Item: item, Success: false, Error: "missing releases path"}
-	}
-	cands, _, err := retention.SupersededReleases(dir)
-	if err != nil {
-		item.Status = model.StatusError
-		return &Result{Item: item, Success: false, Error: err.Error()}
-	}
-	return removeRetentionPaths(item, cands, "only the release in use remains", "removed %d old release(s)\n", nil)
-}
-
-func ageDaysForHomelab(name string) int {
-	switch {
-	case strings.HasPrefix(name, "dev-cache:"):
-		return config.DevCacheMaxDays()
-	case strings.HasPrefix(name, "ai-output:"):
-		return config.AIOutputMaxDays()
-	case strings.HasPrefix(name, "host-logs:"):
-		return config.HostLogMaxDays()
-	default:
-		return 30
-	}
-}
-
-func cleanAgePaths(item *model.Item, maxDays int) *Result {
-	root := item.PackageID
-	if root == "" {
-		item.Status = model.StatusError
-		return &Result{Item: item, Success: false, Error: "missing cleanup path"}
-	}
-	cands, _, err := retention.CollectOldPaths(root, maxDays, 1, time.Now())
-	if err != nil {
-		item.Status = model.StatusError
-		return &Result{Item: item, Success: false, Error: err.Error()}
-	}
-	return removeRetentionPaths(item, cands, "nothing older than retention", "removed %d path(s)\n", nil)
-}
-
-// removeRetentionPaths deletes cands and records the outcome on item.
-// An empty list is a successful no-op reported as emptyOutput. removedFmt
-// formats how many paths were actually removed. warnings are scan notes
-// included in the output; any warning or removal error fails the item.
-func removeRetentionPaths(item *model.Item, cands []retention.PathCandidate, emptyOutput, removedFmt string, warnings []string) *Result {
-	if len(cands) == 0 {
-		item.Status = model.StatusCleaned
-		return &Result{Item: item, Success: true, Output: emptyOutput}
-	}
-	paths := make([]string, len(cands))
-	for i, c := range cands {
-		paths[i] = c.Path
-	}
-	freed, errs := retention.RemovePaths(paths)
-	var b strings.Builder
-	fmt.Fprintf(&b, removedFmt, len(paths)-len(errs))
-	for _, w := range warnings {
-		fmt.Fprintf(&b, "scan warning: %s\n", w)
-	}
-	for _, e := range errs {
-		fmt.Fprintf(&b, fmtErrLine, e)
-	}
-	if len(warnings) > 0 || len(errs) > 0 {
-		item.Status = model.StatusError
-		return &Result{Item: item, Success: false, Error: errCleanupIncomplete, Output: b.String(), BytesFreed: freed}
-	}
-	item.Status = model.StatusCleaned
-	item.Freed = FormatBytes(freed)
-	return &Result{Item: item, Success: true, Output: b.String(), BytesFreed: freed}
-}
-
-func cleanContainerLogs(ctx context.Context, item *model.Item, opts Options) *Result {
-	maxBytes := int64(config.ContainerLogMaxMB()) * 1024 * 1024
-	// List running+stopped container IDs; truncate oversized json-file logs when discoverable.
-	out, err := commandContext(ctx, cleanerDocker, "ps", "-aq").CombinedOutput()
-	if err != nil {
-		// No docker or daemon down — this optional cleanup was not performed.
-		item.Status = model.StatusInfo
-		return &Result{Item: item, Success: true, Output: "docker unavailable: " + err.Error()}
-	}
-	ids := strings.Fields(string(out))
-	var freed int64
-	failures := 0
-	permSkips := 0
-	var b strings.Builder
-	for _, id := range ids {
-		logPath, err := containerLogPath(ctx, id)
-		if err != nil || logPath == "" {
-			failures++
-			if err == nil {
-				err = fmt.Errorf("empty log path")
-			}
-			fmt.Fprintf(&b, "skip %s: %v\n", id, err)
-			continue
-		}
-		ok, before, err := retention.TruncateFileIfOver(logPath, maxBytes)
-		if err != nil {
-			// Docker's /var/lib/docker is 0700 root: a non-root run can list
-			// containers through the daemon but never touch the json-file logs
-			// behind those paths. That is a permission wall, not a broken
-			// cleanup — report it and move on instead of failing the item.
-			if errors.Is(err, os.ErrPermission) {
-				permSkips++
-				fmt.Fprintf(&b, "skip %s: root required to truncate (%v)\n", id, err)
-				continue
-			}
-			failures++
-			fmt.Fprintf(&b, "skip %s: %v\n", id, err)
-			continue
-		}
-		if ok {
-			freed += before
-			fmt.Fprintf(&b, "truncated %s (%s)\n", id, FormatBytes(before))
-		}
-	}
-	if opts.Verbose && b.Len() == 0 {
-		b.WriteString("no oversized container logs\n")
-	}
-	if failures > 0 {
-		item.Status = model.StatusError
-		item.Freed = FormatBytes(freed)
-		return &Result{Item: item, Success: false, Error: "some container logs could not be inspected or truncated", Output: b.String(), BytesFreed: freed}
-	}
-	if permSkips > 0 {
-		// Nothing failed; the permission wall just kept us out. Surface how
-		// to actually reclaim the space as information, and let --clean
-		// still count as a success.
-		fmt.Fprintf(&b, "%d log(s) need root to truncate — run sudo updash --clean, or cap growth with the daemon's json-file max-size\n", permSkips)
-		item.Status = model.StatusInfo
-		item.Freed = FormatBytes(freed)
-		return &Result{Item: item, Success: true, Output: b.String(), BytesFreed: freed}
-	}
-	item.Status = model.StatusCleaned
-	item.Freed = FormatBytes(freed)
-	return &Result{Item: item, Success: true, Output: b.String(), BytesFreed: freed}
-}
-
-func containerLogPath(ctx context.Context, id string) (string, error) {
-	out, err := commandContext(ctx, cleanerDocker, "inspect",
-		"--format", "{{.LogPath}}", id).CombinedOutput()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-// cleanVSCodeExt removes old versions of VS Code extensions.
-func cleanVSCodeExt(_ context.Context, item *model.Item, _ Options) *Result {
+// cleanVSCodeExt removes old versions of VS Code extensions. Only the version
+// directories that the scan listed in item.Paths are removed.
+func cleanVSCodeExt(ctx context.Context, item *model.Item, _ Options) *Result {
 	candidates := vscodeExtDirs()
 	if len(candidates) == 0 {
 		return &Result{Item: item, Success: true, Output: "no extension directories found"}
@@ -581,9 +385,11 @@ func cleanVSCodeExt(_ context.Context, item *model.Item, _ Options) *Result {
 	failed := false
 	var freed int64
 	for _, extDir := range candidates {
-		n, bad := pruneOldExtVersions(extDir, extName, &allOutput)
-		freed += n
+		olds, bad := pruneOldExtVersions(extDir, extName, &allOutput)
 		failed = failed || bad
+		n, rmFailed := removeExtVersions(ctx, extDir, olds, item.Paths, &allOutput)
+		freed += n
+		failed = failed || rmFailed
 	}
 	item.Freed = FormatBytes(freed)
 	if failed {
@@ -608,14 +414,14 @@ func vscodeExtDirs() []string {
 	return candidates
 }
 
-// pruneOldExtVersions removes extName's directories that the editor no
-// longer uses, keeping the active install from extensions.json (or the newest
-// when there is no manifest). It returns the bytes freed and whether anything
-// failed; an unreadable manifest removes nothing.
-func pruneOldExtVersions(extDir, extName string, out *strings.Builder) (freed int64, failed bool) {
+// pruneOldExtVersions lists extName's directories that the editor no longer
+// uses, keeping the active install from extensions.json (or the newest when
+// there is no manifest). It removes nothing; an unreadable manifest yields no
+// candidates and failed=true.
+func pruneOldExtVersions(extDir, extName string, out *strings.Builder) (olds []string, failed bool) {
 	entries, err := os.ReadDir(extDir)
 	if err != nil {
-		return 0, false
+		return nil, false
 	}
 	re := regexp.MustCompile(fmt.Sprintf(`^%s-(\d+\.\d+\.\d+)(?:-.+)?$`, regexp.QuoteMeta(extName)))
 	var versions []string
@@ -625,12 +431,12 @@ func pruneOldExtVersions(extDir, extName string, out *strings.Builder) (freed in
 		}
 	}
 	if len(versions) <= 1 {
-		return 0, false
+		return nil, false
 	}
 	active, _, err := retention.VSCodeActiveExtensionDirs(extDir)
 	if err != nil {
 		fmt.Fprintf(out, "error removing %s: cannot tell the active version: %v\n", extName, err)
-		return 0, true
+		return nil, true
 	}
 	sort.Slice(versions, func(i, j int) bool {
 		return compareVersions(extractVersion(versions[i]), extractVersion(versions[j])) > 0
@@ -640,12 +446,25 @@ func pruneOldExtVersions(extDir, extName string, out *strings.Builder) (freed in
 		keep[d] = true
 	}
 	for _, old := range versions {
-		if keep[old] {
+		if !keep[old] {
+			olds = append(olds, old)
+		}
+	}
+	return olds, false
+}
+
+// removeExtVersions removes the old version directories that the scan approved
+// (item.Paths) and stops once the user cancelled.
+func removeExtVersions(ctx context.Context, extDir string, olds, approved []string, out *strings.Builder) (freed int64, failed bool) {
+	scope := newPathScope(approved)
+	for _, old := range olds {
+		full := filepath.Join(extDir, old)
+		if !scope.has(full) {
 			continue
 		}
-		n, errs := retention.RemovePaths([]string{filepath.Join(extDir, old)})
+		removed, n, errs := removeScoped(ctx, []string{full})
 		freed += n
-		if len(errs) > 0 {
+		if len(errs) > 0 || removed == 0 {
 			fmt.Fprintf(out, "error removing %s: %s\n", old, strings.Join(errs, "; "))
 			failed = true
 		} else {
@@ -666,6 +485,9 @@ func runCmd(ctx context.Context, item *model.Item, opts Options, name string, ar
 }
 
 func runCmdWithBuilder(ctx context.Context, item *model.Item, cmd *exec.Cmd, opts Options) *Result {
+	if err := gateErr(ctx); err != nil {
+		return notStarted(item, err)
+	}
 	paths := cacheMeasurePaths(item)
 	before := measurePaths(ctx, paths)
 	result := executeCmd(ctx, item, cmd, opts)
@@ -711,26 +533,23 @@ func attachFreed(ctx context.Context, item *model.Item, result *Result, before i
 	}
 }
 
-// cleanNpm clears the npm content cache and stale npx extraction dirs under ~/.npm.
+// cleanNpm clears the npm content cache (always, it is a whole-cache command)
+// and then removes the stale npx extraction dirs that the scan listed.
 func cleanNpm(ctx context.Context, item *model.Item, opts Options) *Result {
+	if err := gateErr(ctx); err != nil {
+		return notStarted(item, err)
+	}
 	paths := cacheMeasurePaths(item)
 	before := measurePaths(ctx, paths)
 
-	result := executeCmd(ctx, item, commandContext(ctx, cleanerNpm, "cache", cleanCommand, "--force"), opts)
+	result := executeCmd(ctx, item, commandContext(ctx, npmCacheArgv[0], npmCacheArgv[1:]...), opts)
 	if result.Success {
-		var npxOut strings.Builder
-		npxDir := filepath.Join(os.Getenv(cleanerHome), ".npm", "_npx")
-		entries, err := os.ReadDir(npxDir)
-		if err == nil {
-			for _, entry := range entries {
-				p := filepath.Join(npxDir, entry.Name())
-				if rmErr := os.RemoveAll(p); rmErr != nil {
-					fmt.Fprintf(&npxOut, "npx remove %s: %v\n", entry.Name(), rmErr)
-				}
-			}
-		}
-		if npxOut.Len() > 0 {
-			result.Output += npxOut.String()
+		out, err := cleanScopedNpx(ctx, item)
+		result.Output += out
+		if err != nil {
+			result.Success = false
+			result.Error = err.Error()
+			item.Status = model.StatusError
 		}
 	}
 
@@ -738,10 +557,32 @@ func cleanNpm(ctx context.Context, item *model.Item, opts Options) *Result {
 	return result
 }
 
+// cleanScopedNpx removes the stale _npx entries that are also in item.Paths.
+// Any failure, including a stop by the user's cancel, is returned as an error
+// so the item fails instead of reporting a clean that did not happen.
+func cleanScopedNpx(ctx context.Context, item *model.Item) (string, error) {
+	npxDir := filepath.Join(os.Getenv(cleanerHome), ".npm", "_npx")
+	stale := scopedPaths(staleNpxDirs(npxDir, time.Now()), item.Paths)
+	_, _, errs := removeScoped(ctx, stale)
+	if len(errs) == 0 {
+		return "", nil
+	}
+	var b strings.Builder
+	for _, e := range errs {
+		fmt.Fprintf(&b, "npx remove: %s\n", e)
+	}
+	return b.String(), errors.New("npx cache cleanup incomplete: " + strings.Join(errs, "; "))
+}
+
 func runMultiElevatedCmd(ctx context.Context, item *model.Item, opts Options, cmds ...[]string) *Result {
 	var allOutput strings.Builder
 	var lastErr error
-	for _, args := range cmds {
+	for i, args := range cmds {
+		if err := gateErr(ctx); err != nil {
+			lastErr = err
+			fmt.Fprintf(&allOutput, fmtErrLine, cancelledLeft(len(cmds)-i))
+			break
+		}
 		cmd := sudoCommand(ctx, args[0], args[1:]...)
 		if opts.Verbose || opts.Interactive {
 			configureCmd(opts, cmd)
@@ -833,13 +674,19 @@ func parseVersionParts(ver string) []int {
 
 // cleanWindowsCache handles Windows temp/cache cleanup.
 func cleanWindowsCache(ctx context.Context, item *model.Item, opts Options) *Result {
+	argv := windowsCleanArgv(item.Name)
+	return runCmd(ctx, item, opts, argv[0], argv[1:]...)
+}
+
+// windowsCleanArgv is the Windows cache command for an item name.
+func windowsCleanArgv(name string) []string {
 	switch {
-	case strings.Contains(item.Name, "temp") || strings.Contains(item.Name, "TEMP"):
-		return runCmd(ctx, item, opts, "cmd", "/c", "del /q /s %TEMP%\\* >nul 2>&1")
-	case strings.Contains(item.Name, cleanerNpm):
-		return runCmd(ctx, item, opts, cleanerNpm, "cache", cleanCommand, "--force")
+	case strings.Contains(name, "temp") || strings.Contains(name, "TEMP"):
+		return []string{"cmd", "/c", "del /q /s %TEMP%\\* >nul 2>&1"}
+	case strings.Contains(name, cleanerNpm):
+		return npmCacheArgv
 	default:
-		return runCmd(ctx, item, opts, "cmd", "/c", "echo No Windows cleaner defined")
+		return []string{"cmd", "/c", "echo No Windows cleaner defined"}
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/lgldsilva/updash/internal/model"
+	"github.com/lgldsilva/updash/internal/scanner"
 	"github.com/lgldsilva/updash/internal/updater"
 )
 
@@ -71,37 +72,40 @@ func TestAppendProblemsDoesNotDoubleCountItemStatuses(t *testing.T) {
 	}
 }
 
-func TestScanForConfigOnlyUsesExactAvailableCategory(t *testing.T) {
+func TestUpdatePhaseOnlyUsesExactAvailableCategory(t *testing.T) {
 	restoreHooks(t)
-	detectPlatform = func() model.PlatformInfo { return model.PlatformInfo{OS: "linux", HasPnpm: true} }
-	var got []model.Category
-	runScannerFiltered = func(_ context.Context, _ model.PlatformInfo, includeCleanup bool, categories []model.Category) []*model.SourceSummary {
-		if includeCleanup {
-			t.Fatal("update scan must not include cleanup sources")
-		}
-		got = append(got, categories...)
+	plat := model.PlatformInfo{OS: "linux", HasPnpm: true}
+	detectPlatform = func() model.PlatformInfo { return plat }
+	var got []scanner.Selection
+	runSelection = func(_ context.Context, _ model.PlatformInfo, sel scanner.Selection) []*model.SourceSummary {
+		got = append(got, sel)
 		return []*model.SourceSummary{{Category: model.CatPnpm, Items: []*model.Item{{Name: "pkg", Status: model.StatusOutdated}}}}
 	}
 
-	updates, cleanup, _, err := scanForConfig(context.Background(), Config{Only: "PNPM"}, false)
-	if err != nil || len(updates) != 1 || len(cleanup) != 0 {
-		t.Fatalf("updates=%+v cleanup=%+v err=%v", updates, cleanup, err)
+	sel, err := resolvePhase(plat, scanner.ScopeUpdate, "PNPM")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0] != model.CatPnpm {
-		t.Fatalf("filtered categories=%v, want [pnpm]", got)
+	updates, cleanup, _ := scanPhase(context.Background(), plat, sel)
+	if len(updates) != 1 || len(cleanup) != 0 {
+		t.Fatalf("updates=%+v cleanup=%+v", updates, cleanup)
+	}
+	if len(got) != 1 || got[0].Scope() != scanner.ScopeUpdate || got[0].Only() != "pnpm" {
+		t.Fatalf("scans=%+v, want one update scan for pnpm", got)
 	}
 }
 
-func TestScanForConfigRejectsUnavailableOnlyBeforeScanning(t *testing.T) {
+func TestResolvePhaseRejectsUnavailableOnlyBeforeScanning(t *testing.T) {
 	restoreHooks(t)
-	detectPlatform = func() model.PlatformInfo { return model.PlatformInfo{OS: "linux"} }
+	plat := model.PlatformInfo{OS: "linux"}
+	detectPlatform = func() model.PlatformInfo { return plat }
 	called := false
-	runScannerAll = func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
+	runSelection = func(context.Context, model.PlatformInfo, scanner.Selection) []*model.SourceSummary {
 		called = true
 		return nil
 	}
 
-	_, _, _, err := scanForConfig(context.Background(), Config{Only: "not-a-source"}, true)
+	_, err := resolvePhase(plat, scanner.ScopeCheck, "not-a-source")
 	if called {
 		t.Fatal("invalid --only must fail before invoking a scanner")
 	}
@@ -187,13 +191,13 @@ func TestRunUpdateSkipsBrokenItemKeepsSiblingsInSameSource(t *testing.T) {
 		{Name: "semidx", Category: model.CatAI, Status: model.StatusOK},
 	}}
 	calls := 0
-	runScannerAll = func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
+	scopedFake(func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
 		calls++
 		if calls == 1 {
 			return []*model.SourceSummary{src}
 		}
 		return []*model.SourceSummary{verified}
-	}
+	})
 	detectPlatform = func() model.PlatformInfo { return model.PlatformInfo{OS: "linux"} }
 	executePreparedBatch = func(_ context.Context, batch *updater.PreparedUpdateBatch, _ updater.Options) []*updater.Result {
 		if batch.Category() != model.CatAI || len(batch.Items()) != 1 || batch.Items()[0].Name != "semidx" {
@@ -228,13 +232,13 @@ func TestRunUpdateSkipsErrorSourceAndUpdatesConclusiveItems(t *testing.T) {
 	conclusive := &model.SourceSummary{Category: model.CatAI, Label: "AI Infra", Items: []*model.Item{tool}}
 	verified := &model.SourceSummary{Category: model.CatAI, Label: "AI Infra", Items: []*model.Item{{Name: "semidx", Category: model.CatAI, Status: model.StatusOK}}}
 	calls := 0
-	runScannerAll = func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
+	scopedFake(func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
 		calls++
 		if calls == 1 {
 			return []*model.SourceSummary{broken, conclusive}
 		}
 		return []*model.SourceSummary{broken, verified}
-	}
+	})
 	detectPlatform = func() model.PlatformInfo { return model.PlatformInfo{OS: "linux"} }
 	executePreparedBatch = func(_ context.Context, batch *updater.PreparedUpdateBatch, _ updater.Options) []*updater.Result {
 		if batch.Category() != model.CatAI {
@@ -265,13 +269,13 @@ func TestRunUpdateProceedsDespiteUnverifiedVerification(t *testing.T) {
 	item := &model.Item{Name: "eslint", Category: model.CatPnpm, Status: model.StatusOutdated}
 	first := &model.SourceSummary{Category: model.CatPnpm, Label: "pnpm", Items: []*model.Item{item}}
 	calls := 0
-	runScannerAll = func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
+	scopedFake(func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
 		calls++
 		if calls == 1 {
 			return []*model.SourceSummary{first}
 		}
 		return []*model.SourceSummary{{Category: model.CatPnpm, Label: "pnpm", Unverified: 1}}
-	}
+	})
 	detectPlatform = func() model.PlatformInfo { return model.PlatformInfo{OS: "linux"} }
 	executePreparedBatch = func(_ context.Context, batch *updater.PreparedUpdateBatch, _ updater.Options) []*updater.Result {
 		if batch.Category() != model.CatPnpm || len(batch.Items()) != 1 {
@@ -300,13 +304,13 @@ func TestRunUpdateExecutesThePreparedBatchWithoutReplanning(t *testing.T) {
 	item := &model.Item{Name: "eslint", Category: model.CatPnpm, Status: model.StatusOutdated}
 	first := &model.SourceSummary{Category: model.CatPnpm, Label: "pnpm", Items: []*model.Item{item}}
 	scans := 0
-	runScannerAll = func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
+	scopedFake(func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
 		scans++
 		if scans == 1 {
 			return []*model.SourceSummary{first}
 		}
 		return []*model.SourceSummary{{Category: model.CatPnpm, Label: "pnpm", Items: []*model.Item{{Name: item.Name, Category: item.Category, Status: model.StatusOK}}}}
-	}
+	})
 	detectPlatform = func() model.PlatformInfo { return model.PlatformInfo{OS: "linux"} }
 
 	prepares := 0
@@ -357,10 +361,10 @@ func TestRunAllInfoOnlyUsesTruthfulNoopWording(t *testing.T) {
 func TestRunAllSkipsInconclusiveScanWithoutMutation(t *testing.T) {
 	restoreHooks(t)
 	calls := 0
-	runScannerAll = func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
+	scopedFake(func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
 		calls++
 		return []*model.SourceSummary{{Category: model.CatNpm, Label: "npm", ErrorCount: 1}}
-	}
+	})
 	detectPlatform = func() model.PlatformInfo { return model.PlatformInfo{OS: "linux"} }
 	updateCategory = func(context.Context, model.Category, []*model.Item, updater.Options) []*updater.Result {
 		t.Fatal("inconclusive sources must be skipped, never updated")
@@ -422,13 +426,18 @@ func TestMaybePartialAndEmptyUpdateOutcome(t *testing.T) {
 }
 
 func TestUpdateOutcomeErrPrecedence(t *testing.T) {
+	// README "Exit codes": 2 > 1 > 0. Skipped problems make the run exit 2,
+	// and the failure message is still reported.
 	failed := updateOutcomeErr(Config{}, verifyStats{failed: 2, remaining: 3}, 4)
-	if failed == nil || isPartialErr(failed) || !strings.Contains(failed.Error(), "update(s) failed") {
-		t.Fatalf("classified failures must win over partial skip: %v", failed)
+	if ExitCode(failed) != 2 || !strings.Contains(failed.Error(), "update(s) failed") {
+		t.Fatalf("skips must make failures exit 2 with the failure message: %v", failed)
 	}
 	strict := updateOutcomeErr(Config{Strict: true}, verifyStats{remaining: 1}, 4)
-	if strict == nil || isPartialErr(strict) || !strings.Contains(strict.Error(), "still outdated") {
-		t.Fatalf("strict remaining must win over partial skip: %v", strict)
+	if ExitCode(strict) != 2 || !strings.Contains(strict.Error(), "still outdated") {
+		t.Fatalf("skips must make strict leftovers exit 2 with the leftover message: %v", strict)
+	}
+	if got := ExitCode(updateOutcomeErr(Config{}, verifyStats{failed: 1}, 0)); got != 1 {
+		t.Fatalf("failures without skips must stay exit 1, got %d", got)
 	}
 	if !isPartialErr(updateOutcomeErr(Config{}, verifyStats{}, 1)) {
 		t.Fatal("clean stats with skips must stay Code 2")

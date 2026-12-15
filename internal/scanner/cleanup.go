@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
-	"github.com/lgldsilva/updash/internal/config"
 	"github.com/lgldsilva/updash/internal/model"
 	"github.com/lgldsilva/updash/internal/retention"
 	"github.com/lgldsilva/updash/internal/sizefmt"
@@ -114,18 +114,27 @@ func (s *AptCleanSource) Label() string            { return "apt Cache" }
 func (s *AptCleanSource) Icon() string             { return cleanupIcon }
 
 func (s *AptCleanSource) Scan(ctx context.Context, plat model.PlatformInfo) ([]*model.Item, error) {
+	items := s.cacheItems(ctx)
+	if it := aptAutoremoveItem(ctx); it != nil {
+		items = append(items, it)
+	}
+	return items, nil
+}
+
+// cacheItems sizes /var/cache/apt, the autoclean target.
+func (s *AptCleanSource) cacheItems(ctx context.Context) []*model.Item {
 	if _, statErr := os.Stat("/var/cache/apt"); statErr != nil {
 		if os.IsNotExist(statErr) {
-			return []*model.Item{{Name: nameAptCache, Category: model.CatCache, Status: model.StatusOK, CurrentVer: verNoCache}}, nil
+			return []*model.Item{{Name: nameAptCache, Category: model.CatCache, Status: model.StatusOK, CurrentVer: verNoCache}}
 		}
-		return unverifiedCache(nameAptCache), nil
+		return unverifiedCache(nameAptCache)
 	}
 	out, err := execCommand(ctx, binDu, flagDuShort, "/var/cache/apt")
 	if err != nil {
-		return unverifiedCache(nameAptCache), nil
+		return unverifiedCache(nameAptCache)
 	}
 	if strings.TrimSpace(string(out)) == "" {
-		return unverifiedCache(nameAptCache), nil
+		return unverifiedCache(nameAptCache)
 	}
 	size := firstField(out, "0B")
 	return []*model.Item{
@@ -136,7 +145,7 @@ func (s *AptCleanSource) Scan(ctx context.Context, plat model.PlatformInfo) ([]*
 			Status:      model.StatusCleanCandidate,
 			Reclaimable: size,
 		},
-	}, nil
+	}
 }
 
 // --- Pacman Cleanup ---
@@ -219,30 +228,9 @@ func (s *PacmanCleanSource) scanYayCache(ctx context.Context, plat model.Platfor
 	}
 }
 
-// scanOrphans detects orphan packages (installed as deps, no longer required)
-// via `pacman -Qtdq`. Only surfaces an item when orphans exist.
+// scanOrphans lists orphan packages and their removal closure (opt-in).
 func (s *PacmanCleanSource) scanOrphans(ctx context.Context) *model.Item {
-	out, err := execCommand(ctx, binPacman, "-Qtdq")
-	if err != nil {
-		return nil // query failure is benign — nothing claimable
-	}
-	var count int
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if strings.TrimSpace(line) != "" {
-			count++
-		}
-	}
-	if count == 0 {
-		return nil
-	}
-	return &model.Item{
-		Name:        namePacmanOrphans,
-		Category:    model.CatCache,
-		CurrentVer:  fmt.Sprintf("%d package(s)", count),
-		Status:      model.StatusCleanCandidate,
-		RemoveCount: count,
-		KeepPolicy:  "pacman -Rns (orphaned deps)",
-	}
+	return pacmanOrphansItem(ctx)
 }
 
 // --- Docker Cleanup ---
@@ -267,29 +255,14 @@ func (s *DockerCleanSource) Scan(ctx context.Context, plat model.PlatformInfo) (
 			typ := strings.ToLower(fields[0])
 			size := fields[1]
 			reclaim := fields[2]
-			if reclaim != "0B" {
-				items = append(items, &model.Item{
-					Name:        "docker " + typ,
-					Category:    model.CatDockerClean,
-					CurrentVer:  size,
-					Reclaimable: reclaim,
-					Status:      model.StatusCleanCandidate,
-					KeepPolicy:  config.DockerResourceKeepPolicy(typ),
-				})
+			if !dockerReclaimIsZero(reclaim) {
+				items = append(items, dockerDfItem(typ, size, reclaim))
 			}
 		}
 	}
 
-	if patterns := config.DockerEphemeralPatterns(); len(patterns) > 0 {
-		policy := fmt.Sprintf("reap running ephemeral containers matching %s after %dh",
-			strings.Join(patterns, ","), config.DockerEphemeralMaxHours())
-		items = append(items, &model.Item{
-			Name:        "docker ephemeral-reap",
-			Category:    model.CatDockerClean,
-			Status:      model.StatusCleanCandidate,
-			Reclaimable: "leaked test/CI containers",
-			KeepPolicy:  policy,
-		})
+	if it := ephemeralReapItem(ctx); it != nil {
+		items = append(items, it)
 	}
 
 	if len(items) == 0 {
@@ -402,6 +375,7 @@ func (s *NpmCleanSource) Scan(ctx context.Context, plat model.PlatformInfo) ([]*
 			CurrentVer:  total,
 			Status:      model.StatusCleanCandidate,
 			Reclaimable: reclaimable,
+			Paths:       staleNpxEntries(filepath.Join(cacheDir, "_npx"), time.Now()),
 			KeepPolicy:  "cache + npx extractions",
 		},
 	}, nil
@@ -422,14 +396,7 @@ func (s *SnapCleanSource) Scan(ctx context.Context, plat model.PlatformInfo) ([]
 		return []*model.Item{infoItem(binSnap, model.CatCache, "not installed")}, nil
 	}
 
-	return []*model.Item{
-		{
-			Name:       "snap-retain",
-			Category:   model.CatCache,
-			Status:     model.StatusCleanCandidate,
-			KeepPolicy: "keep 2 revisions",
-		},
-	}, nil
+	return []*model.Item{snapRetainItem()}, nil
 }
 
 // --- VSCode Extension Cleanup ---
@@ -462,7 +429,7 @@ func (s *VSCodeCleanSource) Scan(ctx context.Context, plat model.PlatformInfo) (
 		// obsolete one; offer nothing rather than risk the active version.
 		return []*model.Item{infoItem(s.LabelName, model.CatVSCodeClean, "unable to read extensions.json")}, nil
 	}
-	items := vscodeDuplicateItems(groupExtensionDirs(entries), active, hasManifest)
+	items := vscodeDuplicateItems(s.ExtDir, groupExtensionDirs(entries), active, hasManifest)
 	if len(items) == 0 {
 		items = append(items, &model.Item{
 			Name: s.LabelName, Category: model.CatVSCodeClean, Status: model.StatusOK, CurrentVer: "no duplicates",
@@ -502,7 +469,7 @@ func groupExtensionDirs(entries []os.DirEntry) map[string][]extDirVersion {
 
 // vscodeDuplicateItems reports one cleanup candidate per extension with more
 // than one directory, keeping exactly what the cleaner keeps.
-func vscodeDuplicateItems(groups map[string][]extDirVersion, active map[string]bool, hasManifest bool) []*model.Item {
+func vscodeDuplicateItems(extDir string, groups map[string][]extDirVersion, active map[string]bool, hasManifest bool) []*model.Item {
 	policy := "keep latest"
 	if hasManifest {
 		policy = "keep active (extensions.json)"
@@ -531,6 +498,7 @@ func vscodeDuplicateItems(groups map[string][]extDirVersion, active map[string]b
 			RemoveCount: removeCount,
 			KeepPolicy:  policy,
 			Status:      model.StatusCleanCandidate,
+			Paths:       removedExtensionPaths(extDir, dirs, keep),
 		})
 	}
 	return items

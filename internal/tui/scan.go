@@ -59,7 +59,7 @@ func (s *State) startScan() tea.Cmd {
 	s.LastSummary = ""
 	s.OperationLabel = "system"
 
-	sources := scanner.EnabledSources(s.Platform, true)
+	sources := seams.EnabledSources(s.Platform, true)
 	s.ScanTotal = len(sources)
 
 	program := s.Program
@@ -79,7 +79,7 @@ func (s *State) startScan() tea.Cmd {
 				sem <- struct{}{}
 				defer func() { <-sem }()
 
-				summary := scanner.ScanSource(ctx, src, plat)
+				summary := seams.ScanSource(ctx, src, plat)
 				isCleanup := scanner.IsCleanupCategory(summary.Category)
 
 				program.Send(ScanSourceDoneMsg{
@@ -100,21 +100,31 @@ func (s *State) startScan() tea.Cmd {
 // rescanCategory re-probes one package manager and pushes a fresh summary
 // to the TUI. Runs on worker goroutines: it must only use the caller's
 // snapshot (ctx/plat), never State — the event loop may be swapping fields.
-func rescanCategory(ctx context.Context, plat model.PlatformInfo, program *tea.Program, generation uint64, cat model.Category, cleanup bool) {
+//
+// Once ctx is cancelled (Esc) no further probe starts and no summary is sent:
+// a probe under a dead context reports "daemon not running" and would replace
+// the real row with that error.
+func rescanCategory(ctx context.Context, plat model.PlatformInfo, program Sender, generation uint64, cat model.Category, cleanup bool) {
 	if program == nil {
 		return
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	for _, src := range scanner.EnabledSources(plat, cleanup || scanner.IsCleanupCategory(cat)) {
+	for _, src := range seams.EnabledSources(plat, cleanup || scanner.IsCleanupCategory(cat)) {
 		if src.Category() != cat {
 			continue
 		}
 		if cleanup != scanner.IsCleanupCategory(src.Category()) {
 			continue
 		}
-		summary := scanner.ScanSource(ctx, src, plat)
+		if ctx.Err() != nil {
+			return
+		}
+		summary := seams.ScanSource(ctx, src, plat)
+		if ctx.Err() != nil {
+			return
+		}
 		program.Send(ScanSourceDoneMsg{
 			Generation: generation,
 			Summary:    summary,

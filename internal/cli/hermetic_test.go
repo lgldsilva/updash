@@ -10,6 +10,7 @@ import (
 	"github.com/lgldsilva/updash/internal/cleaner"
 	"github.com/lgldsilva/updash/internal/elevate"
 	"github.com/lgldsilva/updash/internal/model"
+	"github.com/lgldsilva/updash/internal/scanner"
 	"github.com/lgldsilva/updash/internal/updater"
 )
 
@@ -19,14 +20,8 @@ import (
 // every side-effecting hook for a panic (or a host-independent default).
 func TestMain(m *testing.M) {
 	detectPlatform = func() model.PlatformInfo { return model.PlatformInfo{OS: "linux", Distro: "ubuntu"} }
-	runScannerAll = func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
-		panic(unmocked("runScannerAll"))
-	}
-	runScannerFiltered = func(context.Context, model.PlatformInfo, bool, []model.Category) []*model.SourceSummary {
-		panic(unmocked("runScannerFiltered"))
-	}
-	runScannerFilteredForCleanup = func(context.Context, model.PlatformInfo, []model.Category) []*model.SourceSummary {
-		panic(unmocked("runScannerFilteredForCleanup"))
+	runSelection = func(context.Context, model.PlatformInfo, scanner.Selection) []*model.SourceSummary {
+		panic(unmocked("runSelection"))
 	}
 	cleanOneFn = func(context.Context, *model.Item, cleaner.Options) *cleaner.Result { panic(unmocked("cleanOneFn")) }
 	updateCategory = func(context.Context, model.Category, []*model.Item, updater.Options) []*updater.Result {

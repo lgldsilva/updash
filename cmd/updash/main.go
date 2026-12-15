@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/lgldsilva/updash/internal/cleaner"
@@ -22,7 +23,7 @@ var version = "dev"
 // Bubble Tea model wrapper.
 type bubbleModel struct {
 	state   *tui.State
-	program *tea.Program
+	program tui.Sender
 }
 
 func main() {
@@ -164,6 +165,7 @@ func parseArgs(args []string) (mode string, cfg cli.Config, err error) {
 	cfg.Verbose = true
 	mode = "tui"
 	seen := make(map[string]bool)
+	onlyGiven := false
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -183,16 +185,37 @@ func parseArgs(args []string) (mode string, cfg cli.Config, err error) {
 		}
 		i++
 		cfg.Only = args[i]
+		onlyGiven = true
 	}
 	// --update --clean (either order) is --all: update everything, then clean.
 	// A later exclusive mode (--check, --help, …) still wins.
 	if seen["update"] && seen["clean"] && (mode == "update" || mode == "clean") {
 		mode = "all"
 	}
+	if err := validateOnly(mode, cfg.Only, onlyGiven); err != nil {
+		return "", cfg, err
+	}
 	if err := cli.ValidateJSONMode(mode, cfg.JSON); err != nil {
 		return "", cfg, err
 	}
 	return mode, cfg, nil
+}
+
+// validateOnly rejects an --only that is blank, or that is given to a mode
+// which is not headless: without one, the run would fall through to the TUI
+// and the filter would be silently ignored.
+func validateOnly(mode, only string, given bool) error {
+	if !given {
+		return nil
+	}
+	if strings.TrimSpace(only) == "" {
+		return fmt.Errorf("--only requires a non-empty category name")
+	}
+	switch mode {
+	case "check", "update", "clean", "all":
+		return nil
+	}
+	return fmt.Errorf("--only requires --check, --update, --clean or --all")
 }
 
 func runTUI(startupRes upgrade.StartupResult) {
@@ -279,9 +302,7 @@ func (m *bubbleModel) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	action := m.state.HandleKey(msg.String())
 	switch action {
 	case tui.KeyQuit:
-		m.state.Cancel()
-		m.state.ClearElevation()
-		return m, tea.Quit
+		return m.onQuit()
 	case tui.KeyConfirm:
 		return m, m.state.ConsumeConfirmCmd(m.program)
 	case tui.KeyCancel:
@@ -326,6 +347,7 @@ func (m *bubbleModel) onScanFinished(msg tui.ScanFinishedMsg) (tea.Model, tea.Cm
 	if !m.state.IsCurrentGeneration(msg.Generation) {
 		return m, nil
 	}
+	m.state.LogPreservedReasons()
 	m.state.Scanning = false
 	m.state.OperationLabel = ""
 	m.state.ClampCursor()
@@ -430,12 +452,15 @@ func (m *bubbleModel) onCleanAllDone(msg tui.CleanAllDoneMsg) (tea.Model, tea.Cm
 	if !m.state.IsCurrentGeneration(msg.Generation) {
 		return m, nil
 	}
-	m.state.Cleaning = false
-	m.state.OperationLabel = ""
+	m.state.FinishCleanup()
+	if msg.Cancelled {
+		m.state.LogCleanupCancelled(msg)
+		return m.quitIfRequested()
+	}
 	if msg.Failed > 0 {
 		m.state.LastSummary = fmt.Sprintf("⚠ Cleanup complete — %d item(s) failed, see Logs tab", msg.Failed)
 		m.state.AddLog(fmt.Sprintf("Cleanup complete with %d failure(s)", msg.Failed), false)
-		return m, nil
+		return m.quitIfRequested()
 	}
 	if msg.BytesFreed > 0 {
 		freed := cleaner.FormatBytes(msg.BytesFreed)
@@ -445,7 +470,7 @@ func (m *bubbleModel) onCleanAllDone(msg tui.CleanAllDoneMsg) (tea.Model, tea.Cm
 		m.state.LastSummary = "✓ Cleanup complete — nothing to remove"
 		m.state.AddLog("Cleanup complete — nothing to remove", true)
 	}
-	return m, nil
+	return m.quitIfRequested()
 }
 
 func (m *bubbleModel) onOutputLine(msg tui.OutputLineMsg) (tea.Model, tea.Cmd) {
@@ -521,7 +546,8 @@ still apply conclusive items and list skipped problems (⊘) instead of
 aborting blindly; use --check --json problems[] to inspect culprits.
 
 Options (CLI modes):
-  --only <category>           Limit to one source (brew, mas, npm, docker, …)
+  --only <category>           Limit to one source (brew, mas, npm, docker, …);
+                              needs --check, --update, --clean or --all
   --dry-run                   Show what would run without executing
   --quiet, -q                 Hide command output (errors still shown)
   --verbose                   Force live command output (default on TTY)

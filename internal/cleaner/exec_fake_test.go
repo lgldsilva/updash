@@ -8,6 +8,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/lgldsilva/updash/internal/retention"
 )
 
 // The cleaner prunes Docker images, uninstalls SDKs and runs sudo. No test may
@@ -19,6 +22,11 @@ const (
 	fakeExecEnv   = "UPDASH_CLEANER_FAKE_EXEC"
 	fakeStdoutEnv = "UPDASH_CLEANER_FAKE_STDOUT"
 	fakeFailEnv   = "UPDASH_CLEANER_FAKE_FAIL"
+	// fakeMarkEnv names a file the fake creates once it is running; fakeWaitEnv
+	// names a file it waits for before exiting. Tests use them to cancel while
+	// a command is in flight, deterministically.
+	fakeMarkEnv = "UPDASH_CLEANER_FAKE_MARK"
+	fakeWaitEnv = "UPDASH_CLEANER_FAKE_WAIT"
 )
 
 func TestMain(m *testing.M) {
@@ -38,12 +46,26 @@ func TestMain(m *testing.M) {
 	sudoCommand = func(ctx context.Context, name string, args ...string) *exec.Cmd {
 		return fakeCommandContext(ctx, "sudo", append([]string{name}, args...)...)
 	}
+	// Project classification runs git through retention; never reach the host's git.
+	retention.GitCommand = func(_ context.Context, dir string, args ...string) ([]byte, error) {
+		return nil, fmt.Errorf("unmocked git in %s %v: %w", dir, args, exec.ErrNotFound)
+	}
 	code := m.Run()
 	_ = os.RemoveAll(home)
 	os.Exit(code)
 }
 
 func runFakeCommand(argv []string) int {
+	if mark := os.Getenv(fakeMarkEnv); mark != "" {
+		_ = os.WriteFile(mark, nil, 0o600)
+	}
+	if wait := os.Getenv(fakeWaitEnv); wait != "" {
+		waitForFile(wait)
+	}
+	if reply, ok := fakeReplyFor(argv); ok {
+		fmt.Print(reply.Out)
+		return reply.Exit
+	}
 	fmt.Print(os.Getenv(fakeStdoutEnv))
 	joined := strings.Join(argv, " ")
 	if fail := os.Getenv(fakeFailEnv); fail != "" && strings.Contains(joined, fail) {
@@ -53,6 +75,17 @@ func runFakeCommand(argv []string) int {
 		return 1
 	}
 	return 0
+}
+
+// waitForFile polls until path exists, giving up after a few seconds so a
+// broken test cannot hang the run.
+func waitForFile(path string) {
+	for i := 0; i < 1000; i++ {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 type execLog struct {

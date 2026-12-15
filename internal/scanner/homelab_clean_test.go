@@ -197,6 +197,7 @@ func TestHomelabCleanSource_projectsBuilds_optIn(t *testing.T) {
 	stubHomelabHome(t)
 	projects := t.TempDir()
 	proj := mkProjTree(t, projects, "stale", map[string]string{
+		"package.json": "{}", "package-lock.json": "{}", "target/CACHEDIR.TAG": "Signature: 8a477f597d28d172789f06886806bc55\n",
 		"node_modules/dep/index.js": "module-bytes",
 		"target/app.bin":            "bin-bytes",
 	})
@@ -226,6 +227,7 @@ func TestHomelabCleanSource_projectsBuilds_protectsRecentDescendants(t *testing.
 	stubHomelabHome(t)
 	projects := t.TempDir()
 	proj := mkProjTree(t, projects, "active", map[string]string{
+		"package.json": "{}", "package-lock.json": "{}", "build/CACHEDIR.TAG": "Signature: 8a477f597d28d172789f06886806bc55\n",
 		"node_modules/dep/index.js": "module-bytes",
 		"build/out.js":              "bundle-bytes",
 		"src/main.go":               "package main",

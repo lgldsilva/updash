@@ -291,6 +291,8 @@ func (s *State) renderStatusLine() string {
 			lipgloss.NewStyle().Render(fmt.Sprintf(fmtProgressCount, s.UpdateDone, s.UpdateTotal)),
 		)
 		return truncateStyled(prog, s.contentWidth())
+	case s.Cleaning && s.cleanCancelRequested:
+		return truncateStyled(SpinnerStyle.Render(" "+s.spinnerGlyph()+" "+s.cancelNotice()), s.contentWidth())
 	case s.Cleaning:
 		label := s.OperationLabel
 		if label == "" {

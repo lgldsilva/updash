@@ -202,7 +202,11 @@ func TestPacmanCleanSource_YayCacheAndOrphans(t *testing.T) {
 	enableMocks()
 	defer disableMocks()
 	setMock("du", []string{"-sh", yayCache}, "640M\t"+yayCache, nil)
+	// Orphans are an opt-in removal (UPDASH_PACKAGE_REMOVAL), so the test opts in
+	// and mocks the removal-closure query that names the approved set.
+	t.Setenv("UPDASH_PACKAGE_REMOVAL", "1")
 	setMock("pacman", []string{"-Qtdq"}, "leftover-lib\nstale-tool\n", nil)
+	setMock("pacman", []string{"-Rs", "--print", "--print-format", "%n", "leftover-lib", "stale-tool"}, "leftover-lib\nstale-tool\n", nil)
 
 	src := &PacmanCleanSource{}
 	items, err := src.Scan(context.Background(), model.PlatformInfo{HasYay: true, HasPacman: true})

@@ -42,7 +42,13 @@ func ItemNeedsElevation(item *model.Item) bool {
 		return false
 	}
 	name := strings.ToLower(item.Name)
-	return strings.HasPrefix(name, "apt") || strings.HasPrefix(name, "snap")
+	// yay runs as the user and never needs sudo; pacman cache and orphan
+	// removal do (C6). apt-autoremove and snap-retain are covered by the apt
+	// and snap prefixes.
+	if strings.HasPrefix(name, "yay") {
+		return false
+	}
+	return strings.HasPrefix(name, "apt") || strings.HasPrefix(name, "snap") || strings.HasPrefix(name, "pacman")
 }
 
 // ItemsNeedElevation returns true if any item in the batch needs elevation.

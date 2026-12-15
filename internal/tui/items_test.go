@@ -193,3 +193,15 @@ func TestWorkersVsRender_NoRace(t *testing.T) {
 	}()
 	<-eventLoopDone
 }
+
+// copyItems feeds background workers, which must never share slice storage
+// with the live scan they are updating.
+func TestCopyItemsDeepCopiesSlices(t *testing.T) {
+	live := &model.Item{Name: "cache", Details: []string{"pkg"}, Preserved: []model.Preserved{{Path: "/x", Reason: "kept"}}}
+	copies := copyItems([]*model.Item{live})
+	copies[0].Details[0] = "mutated"
+	copies[0].Preserved[0].Reason = "mutated"
+	if live.Details[0] != "pkg" || live.Preserved[0].Reason != "kept" {
+		t.Fatalf("worker copy shares slices with the live item: %+v", live)
+	}
+}

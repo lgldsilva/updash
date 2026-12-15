@@ -33,7 +33,8 @@ func TestCleanSDKMAN_KeepsDefaultVersion(t *testing.T) {
 	mkSDKCandidate(t, home, "java", "21.0.1-tem", "21.0.1-tem", "21.0.2-tem", "21.0.3-tem")
 	log := recordExec(t)
 
-	item := &model.Item{Name: "java 21", Category: model.CatSDKMAN, CurrentVer: "21.0.3-tem"}
+	item := &model.Item{Name: "java 21", Category: model.CatSDKMAN, CurrentVer: "21.0.3-tem",
+		Paths: []string{filepath.Join(home, ".sdkman", "candidates", "java", "21.0.2-tem")}}
 	r := cleanSDKMAN(context.Background(), item, SilentOptions())
 	if !r.Success {
 		t.Fatalf("expected success, got %+v", r)
@@ -74,7 +75,8 @@ func TestCleanSDKMAN_UninstallFailureStopsAndReports(t *testing.T) {
 	recordExec(t)
 	t.Setenv(fakeFailEnv, "sdk uninstall")
 
-	item := &model.Item{Name: "java 21", Category: model.CatSDKMAN, CurrentVer: "21.0.2-tem"}
+	item := &model.Item{Name: "java 21", Category: model.CatSDKMAN, CurrentVer: "21.0.2-tem",
+		Paths: []string{filepath.Join(home, ".sdkman", "candidates", "java", "21.0.1-tem")}}
 	r := cleanSDKMAN(context.Background(), item, SilentOptions())
 	if r.Success || item.Status != model.StatusError || !strings.Contains(r.Error, "21.0.1-tem") {
 		t.Fatalf("expected failure naming the version, got %+v", r)
@@ -108,7 +110,8 @@ func TestCleanSDKMAN_ReportsBytesFreed(t *testing.T) {
 		t.Fatal(err)
 	}
 	recordExec(t)
-	item := &model.Item{Name: "java 21", Category: model.CatSDKMAN, CurrentVer: "21.0.2-tem"}
+	item := &model.Item{Name: "java 21", Category: model.CatSDKMAN, CurrentVer: "21.0.2-tem",
+		Paths: []string{filepath.Join(home, ".sdkman", "candidates", "java", "21.0.1-tem")}}
 	r := cleanSDKMAN(context.Background(), item, SilentOptions())
 	if !r.Success || r.BytesFreed != 2048 {
 		t.Fatalf("want 2048 bytes freed, got %+v", r)

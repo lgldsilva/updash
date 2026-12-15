@@ -118,7 +118,9 @@ func pacmanOfficialRepoUpdates(ctx context.Context) ([]*model.Item, *model.Item)
 	case isMissingBinary(err):
 		return pacmanQuOfficial(ctx)
 	case len(out) > 0:
-		return parsePacmanArrowLines(string(out), false), nil
+		// Stdout from a failed run is partial: neither its rows nor an
+		// "up to date" verdict can be trusted.
+		return nil, unverifiedPacmanProbe(err)
 	default:
 		return nil, errItem(binPacman, model.CatPacman, err)
 	}
@@ -137,6 +139,18 @@ func pacmanQuOfficial(ctx context.Context) ([]*model.Item, *model.Item) {
 		Error:      errCause(err),
 	}
 	return nil, it
+}
+
+// unverifiedPacmanProbe is the probe row for an official-repo listing that
+// could not be trusted (stdout of a failed checkupdates).
+func unverifiedPacmanProbe(err error) *model.Item {
+	return &model.Item{
+		Name:       binPacman,
+		Category:   model.CatPacman,
+		Status:     model.StatusUnverified,
+		CurrentVer: "checkupdates failed",
+		Error:      errCause(err),
+	}
 }
 
 func isNonePending(err error, out []byte) bool {

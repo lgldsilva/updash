@@ -108,6 +108,23 @@ type Item struct {
 	KeepPolicy  string // retention policy ("keep latest per major")
 	RemoveCount int    // number of items that would be removed
 	Freed       string // human-readable space reclaimed after clean (e.g. "106M")
+
+	// Paths are the exact filesystem paths a cleanup may remove. A cleaner
+	// must act only on the intersection of its recomputed selection and
+	// Paths; an empty Paths removes nothing. Never mutate a shared slice in
+	// place: copy it (see Item.Clone).
+	Paths []string
+	// Details lists the package or container names a removal will act on
+	// (apt/pacman packages, Docker container IDs), shown before confirmation.
+	Details []string
+	// Preserved explains what the scan deliberately kept, with the reason.
+	Preserved []Preserved
+}
+
+// Preserved is a path or entry that a scan saw and deliberately kept.
+type Preserved struct {
+	Path   string
+	Reason string
 }
 
 // SourceSummary is the aggregated state for one category/source.

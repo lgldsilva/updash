@@ -164,6 +164,9 @@ func (s *State) handleConfirmKey(key string) KeyAction {
 	switch key {
 	case "y", "Y":
 		return KeyConfirm
+	case "up", "k", "down", "j", "pgup", "pgdown", "home", "end":
+		s.scrollConfirm(key)
+		return KeyNone
 	case "n", "N", "esc":
 		s.ShowConfirm = false
 		s.ConfirmCmd = nil
@@ -315,7 +318,11 @@ func (s *State) clearFilter() {
 }
 
 func (s *State) cancelIfBusy() {
-	if s.Scanning || s.Updating || s.Cleaning {
+	if s.Cleaning {
+		s.cancelCleanup()
+		return
+	}
+	if s.Scanning || s.Updating {
 		s.cancelOperation()
 	}
 }
