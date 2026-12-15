@@ -25,6 +25,17 @@ func writeAged(t *testing.T, root, rel string, mt time.Time) string {
 }
 
 // relPaths returns the candidate paths relative to root, sorted.
+// canonicalTempDir is t.TempDir with symlinks resolved. Collectors return
+// canonical paths, and on macOS /var is a link to /private/var.
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func relPaths(t *testing.T, root string, cands []PathCandidate) []string {
 	t.Helper()
 	out := make([]string, 0, len(cands))
@@ -43,7 +54,7 @@ func relPaths(t *testing.T, root string, cands []PathCandidate) []string {
 // collector aged whole directories, so crash reports, LevelDB state and
 // anything else under ~/.local/state was a candidate.
 func TestCollectHostLogPaths_onlyOldLogFiles(t *testing.T) {
-	root := t.TempDir()
+	root := canonicalTempDir(t)
 	now := time.Now()
 	old := now.AddDate(0, 0, -40)
 	recent := now.AddDate(0, 0, -1)

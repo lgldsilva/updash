@@ -71,9 +71,20 @@ func TestScanProjectBuilds_onlyPreservedIsInfo(t *testing.T) {
 	}
 }
 
+// canonicalTempDir is t.TempDir with symlinks resolved: collectors return
+// canonical paths, and on macOS /var is a link to /private/var.
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestScanProjectBuilds_candidatesCarryPaths(t *testing.T) {
 	stubHomelabHome(t)
-	root := filepath.Join(t.TempDir(), "Projetos")
+	root := filepath.Join(canonicalTempDir(t), "Projetos")
 	proj := mkProjTree(t, root, "app", map[string]string{
 		"target/CACHEDIR.TAG": "Signature: 8a477f597d28d172789f06886806bc55\n",
 		"target/app.bin":      "x",
