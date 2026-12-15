@@ -3,18 +3,16 @@ package tui
 import (
 	"bytes"
 	"strings"
-
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 // outputLog streams subprocess lines into the TUI log via OutputLineMsg.
 type outputLog struct {
-	program    *tea.Program
+	program    Sender
 	buf        []byte
 	generation uint64
 }
 
-func newOutputLog(program *tea.Program, generations ...uint64) *outputLog {
+func newOutputLog(program Sender, generations ...uint64) *outputLog {
 	var generation uint64
 	if len(generations) > 0 {
 		generation = generations[0]

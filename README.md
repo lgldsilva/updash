@@ -136,9 +136,9 @@ get silence.
 | `--clean` | Run cleanup |
 | `--all`, `-a` | Update then clean (`--update --clean` is the same) |
 | `--only <cat>` | Limit the run to one canonical category (see below) |
-| `--dry-run` | Print plan without executing |
+| `--dry-run` | Print the per-item plan (paths, details, commands, kept entries) without executing |
 | `--strict` | Non-zero exit if anything remains outdated/cleanable |
-| `--skip-password` | Skip sudo-needing batches |
+| `--skip-password` | Skip sudo-needing batches; in `--clean`, items that need sudo are omitted with a warning when passwordless sudo is unavailable (exit code unchanged) |
 | `--skip-auto-upgrade` | Skip release self-update on startup (also suppresses the end-of-run release notice) |
 | `--env-defaults` | Print effective `UPDASH_*` retention vars |
 | `--upgrade` | Self-update from latest release |
@@ -146,11 +146,13 @@ get silence.
 ### `--only <category>`
 
 `--only` takes exactly one **canonical category** (case-insensitive) and is
-validated **before** anything is scanned or executed: an unknown category, or
-one that is not available on this host / in this mode, exits `2` without
-touching the system. It filters `--check`, `--update`, `--clean`, and `--all`
-alike, and a filtered mutable run can never widen its scope back to the other
-sources.
+validated **before** anything is scanned or executed: an unknown category, a
+blank value, or `--only` given to a mode other than `--check`, `--update`,
+`--clean` or `--all` (TUI, `--upgrade`) exits `2` without touching the system.
+It filters `--check`, `--update`, `--clean`, and `--all` alike, and each run
+scans only the sources of its own scope. `--all` rejects `--only` only when it
+matches neither its update nor its cleanup sources. A filtered mutable run can
+never widen its scope back to the other sources.
 
 ```sh
 updash --check --only brew
@@ -168,7 +170,8 @@ updash --only nope        # exit 2: invalid or unavailable --only category
 | `1` | Operational failure, or `--strict` with something still outdated/cleanable |
 | `2` | The scan is **inconclusive** (errors or unverified sources), or the invocation is invalid |
 
-Precedence is `2 > 1 > 0`. Exit `2` wins over `--strict`, because an
+Precedence is `2 > 1 > 0`. Exit `2` wins over `--strict` and over failures:
+a run with a failed item and an inconclusive one exits `2`, since an
 inconclusive scan cannot honestly answer "is anything pending?". When `--json`
 is used, the report is written to stdout **before** the non-zero exit, so
 automation always gets a parseable document.
@@ -187,8 +190,14 @@ skip inconclusive ones visibly: each skipped problem is listed as `⊘` with its
 error, and the run exits `2` (precedence preserved). A single broken item
 inside a source (e.g. gcloud in AI Infra) does not hostage siblings.
 Nothing inconclusive is ever executed or reported as up to date. `--all`
-still runs cleanup after a partial update. Use `--check --json` `problems[]`
+still runs cleanup after a partial update, but a failed update aborts `--all`
+before the cleanup phase. Use `--check --json` `problems[]`
 to inspect the culprits, or `--only <category>` to scope a run.
+
+In the TUI, `Esc` during a cleanup cancels it: the running command or removal
+finishes, nothing new starts, and the current item may be left partly cleaned.
+`q` or `Ctrl+C` cancels it and exits once that step finishes, and a second press forces
+the exit. The cleanup confirmation lists every item and scrolls.
 
 ### Status semantics
 
@@ -197,7 +206,7 @@ to inspect the culprits, or `--only <category>` to scope a run.
 | `ok` | Affirmatively verified as up to date |
 | `outdated` | An update is available |
 | `error` | The check failed |
-| `unverified` | The source could not establish a trustworthy state — **skipped by mutation, listed visibly** |
+| `unverified` | The source could not establish a trustworthy state — **skipped by mutation, listed visibly**. A failing `gcloud components list`, `gh extension list` or `checkupdates` probe lands here |
 | `info` | Informational: a shadowed install, an AUR flag or an upstream release ahead, or no affirmative freshness check was possible |
 
 `ok` is reserved for affirmative verification. Inventory-only sources (a
@@ -251,6 +260,41 @@ updash --env-defaults
 | `UPDASH_AI_OUTPUT_MAX_DAYS` | `7` | AI tool output/cache age |
 | `UPDASH_DEV_PROJECTS_CLEAN` | *(unset)* | **Opt-in** switch for project build cleanup |
 | `UPDASH_DEV_PROJECTS_DIR` | `~/Projetos` → `~/Projects` | Root scanned for project build dirs |
+| `UPDASH_PACKAGE_REMOVAL` | `false` | **Opt-in**: `apt-get autoremove` and pacman orphan removal |
+| `UPDASH_DOCKER_VOLUME_PRUNE` | `false` | **Opt-in**: list Docker local volumes for removal |
+| `UPDASH_SNAP_RETAIN` | `false` | **Opt-in**: `snap set system refresh.retain=2` (runs with sudo) |
+| `UPDASH_GROK_SESSIONS_CLEAN` | `false` | **Opt-in**: include `~/.grok/sessions` (conversation history) in the AI output cleanup |
+
+Each switch gates the scan; package removal, volume prune and snap retain are
+checked again by the cleaner before running. With the switch off, Docker volumes and snap retain show as `info`
+naming the variable; package removal produces no row.
+
+### Cleanup safety rules
+
+- **Host logs** remove only `*.log`, `*.log.N`, `*.log.gz` and `*.log.N.gz`
+  older than `UPDASH_HOST_LOG_MAX_DAYS`. Digit-only stems (LevelDB files such as
+  `000003.log`) and other files are never candidates.
+- **Superseded releases** are never removed without a valid `current` link,
+  because nothing is known to be in use.
+- **`_npx`** entries are removed only when older than `UPDASH_DEV_CACHE_MAX_DAYS`.
+- **brew cleanup** runs with `HOMEBREW_NO_AUTOREMOVE=1`, so dependents are not removed.
+- **pacman orphans** are removed with `pacman -R` (no `-s` cascade, no `-n`) and
+  only the names listed by the scan.
+- **Disk pressure** prunes unused images and build cache only; stopped
+  containers, networks and volumes are untouched.
+- **Container logs** are measured first. Only logs above
+  `UPDASH_CONTAINER_LOG_MAX_MB` become candidates and only those are truncated;
+  if they cannot be measured, the row is informational.
+- **Scoped cleanups remove only what the scan approved.** Path-based items
+  (retention, releases, npx, SDKMAN versions, host logs) remove only their
+  approved paths; package items (apt autoremove, pacman orphans) remove only
+  their listed names. An item with no approved paths or names removes nothing.
+  **Tool-command cleanups have no path list** and run the tool's own scope:
+  `npm cache clean --force`, `go clean -cache`, `brew cleanup -s`,
+  `docker image/builder prune`, `paccache -rk2`, `yay -Sc`, `apt-get autoclean`
+  and the Windows `%TEMP%` delete.
+- `--dry-run` and the cleanup confirmation print each item's paths, details,
+  commands and any `kept <path>: <reason>` entries the scan deliberately kept.
 
 ### Project build cleanup (opt-in)
 
@@ -266,10 +310,16 @@ updash --check --only homelab-clean
 ```
 
 Build directories (`target`, `build`, `dist`, `.next`, `out`, `.turbo`,
-`__pycache__`, `.pytest_cache`) are always collected. `node_modules` is only
-collected when the project shows **no activity newer than**
+`__pycache__`, `.pytest_cache`) are collected only when provably disposable:
+
+- **Inside a git repository:** no tracked files, no untracked files that are not
+  ignored, and no nested `.git`.
+- **Outside git:** a valid `CACHEDIR.TAG`, or (for `__pycache__`) bytecode only,
+  or (for `node_modules`) a `package.json` plus lockfile beside it.
+
+`node_modules` is only collected when the project shows **no activity newer than**
 `UPDASH_DEV_CACHE_MAX_DAYS`, measured as the newest mtime among the project
-directory and its first-level entries.
+directory and its first-level entries. Kept directories are listed with their reason.
 
 Guardrails: the walk never follows symlinks, never collects the projects root
 itself, stays inside the canonicalized root, and rejects a root that is the
@@ -302,7 +352,7 @@ make coverage      # full coverage report
 ```
 
 Coverage gate packages (`≥90%`): `model`, `config`, `sizefmt`, `cli`, `retention`, `upgrade`.
-I/O packages (`scanner`, `tui`, `cleaner`, `updater`, `elevate`, `platform`) are race-tested without the 90% floor.
+I/O packages (`scanner`, `tui`, `cleaner`, `updater`, `elevate`, `platform`, `cmd/updash`) are race-tested without the 90% floor.
 
 Tests that touch the real network are gated behind `UPDASH_LIVE=1` and skipped
 otherwise: `TestAURInfoLive` (the real AUR RPC v5 `info` endpoint) and

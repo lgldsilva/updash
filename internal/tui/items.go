@@ -51,14 +51,13 @@ func (env workerEnv) withSession(sess *elevate.Session) workerEnv {
 	return env
 }
 
-// copyItems returns copies for a background batch. model.Item has no
-// reference fields, so a struct copy is deep enough: workers mutate the
-// copies freely while the event loop renders the originals.
+// copyItems returns deep copies for a background batch. Items carry slices
+// (Paths, Details, Preserved), so a struct copy would share their backing
+// arrays with the live scan; Clone copies them too.
 func copyItems(items []*model.Item) []*model.Item {
 	out := make([]*model.Item, len(items))
 	for i, it := range items {
-		c := *it
-		out[i] = &c
+		out[i] = it.Clone()
 	}
 	return out
 }

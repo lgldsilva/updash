@@ -174,6 +174,10 @@ func EnvDefaults() string {
 		{"UPDASH_DEV_PROJECTS_CLEAN", strconv.FormatBool(DevProjectsCleanEnabled()), "opt-in: project build-dir cleanup (1/true/on/yes)"},
 		{"UPDASH_DEV_PROJECTS_DIR", DevProjectsDir(), "root projects directory for build cleanup"},
 		{"UPDASH_AI_OUTPUT_MAX_DAYS", strconv.Itoa(AIOutputMaxDays()), "AI tool-output mtime age"},
+		{"UPDASH_GROK_SESSIONS_CLEAN", strconv.FormatBool(GrokSessionsCleanEnabled()), "opt-in: ~/.grok/sessions in ai-output (conversation history)"},
+		{"UPDASH_PACKAGE_REMOVAL", strconv.FormatBool(PackageRemovalEnabled()), "opt-in: apt-autoremove and pacman-orphans cleanups"},
+		{"UPDASH_DOCKER_VOLUME_PRUNE", strconv.FormatBool(DockerVolumePruneEnabled()), "opt-in: list Docker local volumes for removal"},
+		{"UPDASH_SNAP_RETAIN", strconv.FormatBool(SnapRetainEnabled()), "opt-in: snap-retain (changes snap config with sudo)"},
 	}
 	for _, r := range rows {
 		fmt.Fprintf(&b, "%s=%s  # %s\n", r.key, r.value, r.note)

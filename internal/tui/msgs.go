@@ -66,7 +66,9 @@ type CleanBatchDoneMsg struct {
 type CleanAllDoneMsg struct {
 	Generation uint64
 	BytesFreed int64
-	Failed     int // items whose cleanup failed
+	Failed     int  // items whose cleanup failed
+	Cancelled  bool // the user cancelled; Skipped items were never started
+	Skipped    int
 }
 
 // OutputLineMsg carries a line of subprocess output for the Logs tab.

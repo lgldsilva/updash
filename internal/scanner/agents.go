@@ -663,8 +663,27 @@ func agentSkipVersionProbe(plat model.PlatformInfo, binary string) bool {
 	}
 }
 
-// AIInfraSource scans AI infrastructure tools.
-type AIInfraSource struct{}
+// AIInfraSource scans AI infrastructure tools. Only, when set, limits the
+// probes to one catalog category (gh-ext probes only gh).
+type AIInfraSource struct {
+	Only model.Category
+}
+
+// tools returns the catalog entries this source probes: all of them, or only
+// the entries of category Only when it is set.
+func (s *AIInfraSource) tools() []infraTool {
+	all := aiInfraCatalog()
+	if s.Only == "" {
+		return all
+	}
+	out := make([]infraTool, 0, 1)
+	for _, t := range all {
+		if t.category == s.Only {
+			out = append(out, t)
+		}
+	}
+	return out
+}
 
 func (s *AIInfraSource) Category() model.Category { return model.CatAI }
 func (s *AIInfraSource) Label() string            { return "AI Infra" }
@@ -706,7 +725,7 @@ func aiInfraCatalog() []infraTool {
 
 func (s *AIInfraSource) Scan(ctx context.Context, plat model.PlatformInfo) ([]*model.Item, error) {
 	var items []*model.Item
-	for _, t := range aiInfraCatalog() {
+	for _, t := range s.tools() {
 		if _, err := exec.LookPath(t.binary); err != nil {
 			continue
 		}
@@ -740,11 +759,13 @@ func probeInfraItem(ctx context.Context, t infraTool) *model.Item {
 // applyInfraLatest runs the freshness probe and flags the item outdated.
 func applyInfraLatest(ctx context.Context, it *model.Item, t infraTool) {
 	out, err := execCommandBudget(ctx, infraLatestTimeout, t.latestCmd[0], t.latestCmd[1:]...)
-	if err != nil && len(out) == 0 {
+	latest, hasUpdate := parseInfraLatest(t.latest, string(out))
+	if err != nil && (!hasUpdate || t.latest != infraLatestSemidx) {
+		// A failed freshness probe proves nothing, even with partial stdout.
+		// Only semidx's explicit update marker survives a non-zero exit.
 		it.Status = model.StatusUnverified
 		return
 	}
-	latest, hasUpdate := parseInfraLatest(t.latest, string(out))
 	if !hasUpdate {
 		if it.Status != model.StatusUnverified {
 			it.Status = model.StatusOK

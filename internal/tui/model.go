@@ -39,8 +39,9 @@ type State struct {
 
 	// Confirmation state
 	ConfirmMsg    string
+	ConfirmScroll int // first visible body line of the confirmation dialog
 	ConfirmAction func()
-	ConfirmCmd    func(program *tea.Program) tea.Cmd // replaces ConfirmAction for async ops
+	ConfirmCmd    func(program Sender) tea.Cmd // replaces ConfirmAction for async ops
 
 	// Filter state
 	ShowFilter    bool
@@ -83,10 +84,18 @@ type State struct {
 	DetailScroll int
 
 	// Bubble Tea program (for background Send; set from main after NewProgram)
-	Program *tea.Program
+	// Program is where workers send messages: the Bubble Tea program in
+	// production (set by SetProgram), a recorder in tests.
+	Program Sender
 	// Ticking reports whether a spinner tick chain is already scheduled, so
 	// idle frames stop repainting instead of spinning the CPU forever.
 	Ticking bool
+
+	// cleanCancelRequested is set by Esc or q during a cleanup; the worker
+	// finishes its running step and reports CleanAllDoneMsg.
+	cleanCancelRequested bool
+	// QuitPending means the user pressed q during a cleanup: exit after it.
+	QuitPending bool
 
 	// Scan progress
 	ScanTotal int
@@ -434,7 +443,7 @@ func (s *State) elevationSessionReady() bool {
 // cancelled. It prompts via ElevRequiredMsg carrying the wait channel; the
 // event loop delivers the validated session (or nil on cancel) through
 // that channel — the channel handoff keeps the worker off State fields.
-func waitForElevation(ctx context.Context, program *tea.Program, generation uint64, reason string, sess *elevate.Session) (*elevate.Session, error) {
+func waitForElevation(ctx context.Context, program Sender, generation uint64, reason string, sess *elevate.Session) (*elevate.Session, error) {
 	if sess != nil && sess.Ready() {
 		return sess, nil
 	}
@@ -452,7 +461,7 @@ func waitForElevation(ctx context.Context, program *tea.Program, generation uint
 }
 
 // HandlePasswordOK stores the session and resumes a blocked operation if needed.
-func (s *State) HandlePasswordOK(session *elevate.Session, program *tea.Program) tea.Cmd {
+func (s *State) HandlePasswordOK(session *elevate.Session, program Sender) tea.Cmd {
 	s.ElevSession = session
 	if s.ElevWait != nil {
 		s.ShowPassword = false
@@ -478,7 +487,7 @@ func (s *State) deliverElevation(sess *elevate.Session) {
 // (Bubble Tea executes cmds in their own goroutine) — it can block for
 // seconds on a black-holed network and must never freeze the render loop.
 // Call only from the Bubble Tea event loop (not from goroutines).
-func (s *State) ConsumeConfirmCmd(program *tea.Program) tea.Cmd {
+func (s *State) ConsumeConfirmCmd(program Sender) tea.Cmd {
 	if s.ConfirmCmd == nil {
 		return nil
 	}
@@ -492,14 +501,14 @@ func (s *State) ConsumeConfirmCmd(program *tea.Program) tea.Cmd {
 // checkPasswordlessElevation probes sudo -n off the event loop.
 func checkPasswordlessElevation(generation uint64) tea.Cmd {
 	return func() tea.Msg {
-		return PasswordlessResultMsg{Generation: generation, OK: elevate.CanElevateWithoutPassword(context.Background())}
+		return PasswordlessResultMsg{Generation: generation, OK: seams.CanElevateWithoutPassword(context.Background())}
 	}
 }
 
 // HandlePasswordless resumes the pending confirmation after the sudo -n
 // probe: passwordless sudo continues straight away, otherwise the password
 // dialog opens.
-func (s *State) HandlePasswordless(ok bool, program *tea.Program) tea.Cmd {
+func (s *State) HandlePasswordless(ok bool, program Sender) tea.Cmd {
 	if ok {
 		sess := elevate.NewSession()
 		sess.SetPasswordless()
@@ -513,14 +522,14 @@ func (s *State) HandlePasswordless(ok bool, program *tea.Program) tea.Cmd {
 }
 
 // ConsumeConfirmAfterPassword runs the pending cmd after password validation.
-func (s *State) ConsumeConfirmAfterPassword(program *tea.Program) tea.Cmd {
+func (s *State) ConsumeConfirmAfterPassword(program Sender) tea.Cmd {
 	s.ShowPassword = false
 	s.PasswordInput = ""
 	s.PasswordError = ""
 	return s.finishConfirm(program)
 }
 
-func (s *State) finishConfirm(program *tea.Program) tea.Cmd {
+func (s *State) finishConfirm(program Sender) tea.Cmd {
 	if s.ConfirmCmd == nil {
 		return nil
 	}

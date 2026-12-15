@@ -45,8 +45,12 @@ func RunAllFilteredForCleanup(ctx context.Context, plat model.PlatformInfo, cate
 }
 
 func runAllFiltered(ctx context.Context, plat model.PlatformInfo, includeCleanup bool, categories []model.Category, cleanupOnly bool) []*model.SourceSummary {
-	sources := filterSources(enabledSources(plat, includeCleanup), categories, cleanupOnly)
+	return scanSources(ctx, plat, filterSources(enabledSources(plat, includeCleanup), categories, cleanupOnly))
+}
 
+// scanSources runs the given sources with the shared worker limit and returns
+// their summaries sorted by category.
+func scanSources(ctx context.Context, plat model.PlatformInfo, sources []Source) []*model.SourceSummary {
 	var mu sync.Mutex
 	results := make([]*model.SourceSummary, 0, len(sources))
 	var wg sync.WaitGroup
@@ -107,7 +111,8 @@ func sourceMatchesSelection(src Source, want map[model.Category]struct{}, cleanu
 			return ok
 		case *DockerCleanSource:
 			_, ok := want[model.CatDocker]
-			return ok
+			_, okClean := want[model.CatDockerClean]
+			return ok || okClean
 		}
 		if !IsCleanupCategory(src.Category()) {
 			return false

@@ -107,6 +107,7 @@ func TestCleanSDKMAN_RemovesOlderVersion(t *testing.T) {
 		Name:       "java 21",
 		Category:   model.CatSDKMAN,
 		CurrentVer: "21.0.2-tem",
+		Paths:      []string{filepath.Join(base, "21.0.1-tem")},
 	}
 	log := recordExec(t)
 	r := cleanSDKMAN(context.Background(), item, SilentOptions())
@@ -159,7 +160,8 @@ func TestCleanVSCodeExt_PruneOldVersions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	item := &model.Item{Name: "ext: ms-python.python", Category: model.CatVSCodeClean}
+	item := &model.Item{Name: "ext: ms-python.python", Category: model.CatVSCodeClean,
+		Paths: []string{filepath.Join(extRoot, "ms-python.python-2026.3.0-universal")}}
 	r := cleanVSCodeExt(context.Background(), item, SilentOptions())
 	if !r.Success {
 		t.Fatalf("expected success, got %q", r.Error)
@@ -202,7 +204,8 @@ func TestCleanVSCodeExt_KeepsActiveDowngradedVersion(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(extRoot, "extensions.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	item := &model.Item{Name: "ext: ms-python.python", Category: model.CatVSCodeClean}
+	item := &model.Item{Name: "ext: ms-python.python", Category: model.CatVSCodeClean,
+		Paths: []string{filepath.Join(extRoot, "ms-python.python-2026.4.0-universal")}}
 	if r := cleanVSCodeExt(context.Background(), item, SilentOptions()); !r.Success {
 		t.Fatalf("expected success, got %+v", r)
 	}
@@ -251,7 +254,8 @@ func TestCleanVSCodeExt_ReportsBytesFreed(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(extRoot, "a.b-1.0.0", "blob"), make([]byte, 4096), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	item := &model.Item{Name: "ext: a.b", Category: model.CatVSCodeClean}
+	item := &model.Item{Name: "ext: a.b", Category: model.CatVSCodeClean,
+		Paths: []string{filepath.Join(extRoot, "a.b-1.0.0")}}
 	r := cleanVSCodeExt(context.Background(), item, SilentOptions())
 	if !r.Success || r.BytesFreed != 4096 {
 		t.Fatalf("want 4096 bytes freed, got %+v", r)

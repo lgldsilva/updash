@@ -11,7 +11,6 @@ import (
 	"github.com/lgldsilva/updash/internal/config"
 	"github.com/lgldsilva/updash/internal/model"
 	"github.com/lgldsilva/updash/internal/retention"
-	"github.com/lgldsilva/updash/internal/sizefmt"
 )
 
 // HomelabCleanSource scans retention-based cleanup targets (logs, caches, AI outputs).
@@ -84,16 +83,10 @@ func (s *HomelabCleanSource) Scan(ctx context.Context, plat model.PlatformInfo) 
 
 	logDays := config.HostLogMaxDays()
 	for _, pair := range hostLogTargets(home, plat.OS) {
-		items = append(items, scanAgeDir(
-			"host-logs:"+pair.name,
-			pair.path,
-			logDays,
-			now,
-			fmt.Sprintf(policyMtimeDays, logDays),
-		)...)
+		items = append(items, scanHostLogDir("host-logs:"+pair.name, pair.path, logDays, now)...)
 	}
 
-	items = append(items, scanContainerLogItem(plat)...)
+	items = append(items, scanContainerLogItem(ctx, plat)...)
 	items = append(items, scanDiskPressureItem(plat)...)
 
 	if len(items) == 0 {
@@ -109,13 +102,18 @@ type namedPath struct {
 	path string
 }
 
+// aiOutputTargets are AI tool output folders. ~/.grok/sessions is conversation
+// history, so it is included only when UPDASH_GROK_SESSIONS_CLEAN opts in.
 func aiOutputTargets(home string) []namedPath {
-	return []namedPath{
+	out := []namedPath{
 		{binClaude, filepath.Join(home, ".claude", "debug")},
 		{"codex", filepath.Join(home, ".codex", "log")},
 		{binOpenCode, filepath.Join(home, ".cache", binOpenCode)},
-		{binGrok, filepath.Join(home, ".grok", "sessions")},
 	}
+	if config.GrokSessionsCleanEnabled() {
+		out = append(out, namedPath{binGrok, filepath.Join(home, ".grok", "sessions")})
+	}
+	return out
 }
 
 // aiReleaseTargets are release folders of self-updating AI CLIs that keep every version
@@ -132,36 +130,6 @@ func aiReleaseTargets(home string) []namedPath {
 	}
 }
 
-const policyKeepRelease = "keep the release in use (current link, else newest)"
-
-func scanSupersededReleases(name, dir string) []*model.Item {
-	cands, total, err := retention.SupersededReleases(dir)
-	if err != nil {
-		return []*model.Item{{
-			Name:       name,
-			Category:   model.CatHomelabClean,
-			PackageID:  dir,
-			CurrentVer: scanFailedPrefix + err.Error(),
-			Status:     model.StatusUnverified,
-			KeepPolicy: policyKeepRelease,
-		}}
-	}
-	if len(cands) == 0 || total <= 0 {
-		return nil
-	}
-	return []*model.Item{{
-		Name:         name,
-		Category:     model.CatHomelabClean,
-		PackageID:    dir,
-		CurrentVer:   sizefmt.Format(total),
-		Status:       model.StatusCleanCandidate,
-		Reclaimable:  sizefmt.Format(total),
-		RemoveCount:  len(cands),
-		KeepPolicy:   policyKeepRelease,
-		AvailableVer: fmt.Sprintf("%d old release(s)", len(cands)),
-	}}
-}
-
 func hostLogTargets(home, goos string) []namedPath {
 	out := []namedPath{
 		{"user-state", filepath.Join(home, ".local", "state")},
@@ -170,49 +138,6 @@ func hostLogTargets(home, goos string) []namedPath {
 		out = append(out, namedPath{"library-logs", filepath.Join(home, "Library", "Logs")})
 	}
 	return out
-}
-
-func scanAgeDir(name, dir string, maxDays int, now time.Time, policy string) []*model.Item {
-	cands, total, err := retention.CollectOldPaths(dir, maxDays, 1, now)
-	if err != nil {
-		return []*model.Item{{
-			Name:       name,
-			Category:   model.CatHomelabClean,
-			PackageID:  dir,
-			CurrentVer: scanFailedPrefix + err.Error(),
-			Status:     model.StatusUnverified,
-			KeepPolicy: policy,
-		}}
-	}
-	if len(cands) == 0 || total <= 0 {
-		return nil
-	}
-	return []*model.Item{{
-		Name:         name,
-		Category:     model.CatHomelabClean,
-		PackageID:    dir,
-		CurrentVer:   sizefmt.Format(total),
-		Status:       model.StatusCleanCandidate,
-		Reclaimable:  sizefmt.Format(total),
-		RemoveCount:  len(cands),
-		KeepPolicy:   policy,
-		AvailableVer: fmt.Sprintf("%d path(s)", len(cands)),
-	}}
-}
-
-func scanContainerLogItem(plat model.PlatformInfo) []*model.Item {
-	if !plat.HasDocker {
-		return nil
-	}
-	maxMB := config.ContainerLogMaxMB()
-	return []*model.Item{{
-		Name:        "container-logs",
-		Category:    model.CatHomelabClean,
-		CurrentVer:  fmt.Sprintf("threshold %dMB", maxMB),
-		Status:      model.StatusCleanCandidate,
-		Reclaimable: "large container logs",
-		KeepPolicy:  fmt.Sprintf("truncate logs > %dMB", maxMB),
-	}}
 }
 
 func scanDiskPressureItem(plat model.PlatformInfo) []*model.Item {
@@ -319,49 +244,4 @@ func trimSuffix(s, suf string) string {
 		return s[:len(s)-len(suf)]
 	}
 	return s
-}
-
-func scanProjectBuilds(ctx context.Context, projectsDir string, maxDays int, now time.Time) []*model.Item {
-	if projectsDir == "" {
-		return nil
-	}
-	cands, total, partialErrs, err := retention.CollectProjectBuildPaths(ctx, projectsDir, maxDays, now)
-	policy := fmt.Sprintf("build dirs always; node_modules idle > %dd", maxDays)
-	if err != nil {
-		return []*model.Item{{
-			Name:       "dev-cache:projects-builds",
-			Category:   model.CatHomelabClean,
-			PackageID:  projectsDir,
-			Status:     model.StatusUnverified,
-			CurrentVer: scanFailedPrefix + err.Error(),
-			KeepPolicy: policy,
-		}}
-	}
-	if len(partialErrs) > 0 {
-		policy += fmt.Sprintf("; %d unreadable path(s) skipped", len(partialErrs))
-	}
-	if len(cands) == 0 || total <= 0 {
-		if len(partialErrs) > 0 {
-			return []*model.Item{{
-				Name:       "dev-cache:projects-builds",
-				Category:   model.CatHomelabClean,
-				PackageID:  projectsDir,
-				Status:     model.StatusUnverified,
-				CurrentVer: "no candidates; some projects unreadable",
-				KeepPolicy: policy,
-			}}
-		}
-		return nil
-	}
-	return []*model.Item{{
-		Name:         "dev-cache:projects-builds",
-		Category:     model.CatHomelabClean,
-		PackageID:    projectsDir,
-		CurrentVer:   sizefmt.Format(total),
-		Status:       model.StatusCleanCandidate,
-		Reclaimable:  sizefmt.Format(total),
-		RemoveCount:  len(cands),
-		KeepPolicy:   policy,
-		AvailableVer: fmt.Sprintf("%d path(s)", len(cands)),
-	}}
 }

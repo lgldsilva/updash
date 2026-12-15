@@ -144,7 +144,7 @@ func TestCancelPassword_UnblocksWaitingWorkerWithNil(t *testing.T) {
 	s := NewWithVersion("", "")
 	wait := make(chan *elevate.Session, 1)
 	s.ElevWait = wait
-	s.ConfirmCmd = func(p *tea.Program) tea.Cmd { return nil }
+	s.ConfirmCmd = func(p Sender) tea.Cmd { return nil }
 
 	got := make(chan *elevate.Session, 1)
 	go func() { got <- <-wait }()

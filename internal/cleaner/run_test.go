@@ -39,9 +39,10 @@ func TestCleanCache_Apt(t *testing.T) {
 	if !r.Success || item.Status != model.StatusCleaned {
 		t.Fatalf("expected success, got %+v", r)
 	}
-	want := "sudo apt-get autoremove -y\nsudo apt-get autoclean\n"
+	// apt-cache only autocleans; removing packages is apt-autoremove's job (C5).
+	want := "sudo apt-get autoclean\n"
 	if got := log.joined(); got != want {
-		t.Fatalf("apt cleanup must run elevated: got %q, want %q", got, want)
+		t.Fatalf("apt cache cleanup must run elevated and only autoclean: got %q, want %q", got, want)
 	}
 }
 
@@ -87,7 +88,8 @@ func TestRunCmd_Failure(t *testing.T) {
 func TestCleanDocker_Routes(t *testing.T) {
 	ctx := context.Background()
 	opts := SilentOptions()
-	names := []string{"docker images", "docker build cache", "docker containers", "docker volumes", "docker misc"}
+	// Volumes are not routed here: they need UPDASH_DOCKER_VOLUME_PRUNE (C8, cache_gates_test.go).
+	names := []string{"docker images", "docker build cache", "docker containers", "docker misc"}
 	for _, name := range names {
 		log := recordExec(t)
 		item := &model.Item{Name: name, Category: model.CatDockerClean}

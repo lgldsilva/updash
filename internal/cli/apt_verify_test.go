@@ -53,10 +53,10 @@ func installFakeAptToolchain(t *testing.T) aptFixture {
 
 	plat := model.PlatformInfo{OS: "linux", Distro: "ubuntu"}
 	fx := aptFixture{state: state, log: log, scans: new(int)}
-	runScannerAll = func(ctx context.Context, _ model.PlatformInfo, _ bool) []*model.SourceSummary {
+	scopedFake(func(ctx context.Context, _ model.PlatformInfo, _ bool) []*model.SourceSummary {
 		*fx.scans++
 		return []*model.SourceSummary{{Category: model.CatApt, Label: "apt", Icon: "🐧", Items: aptScan(t, ctx, plat)}}
-	}
+	})
 	return fx
 }
 

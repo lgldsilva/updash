@@ -84,6 +84,9 @@ func (s *State) confirmParts() (body, buttons []string) {
 		}
 		body = append(body, VerCurrentStyle.Render(truncatePlain(line, s.contentWidth()-4)))
 	}
+	for _, line := range planDialogLines(s.PendingCleanItems, s.contentWidth()-4) {
+		body = append(body, VerCurrentStyle.Render(line))
+	}
 	buttons = []string{
 		"",
 		ButtonStyle.Render(" Y") + "  yes  " + ButtonStyle.Render(" N") + "  no",
@@ -95,7 +98,8 @@ func (s *State) confirmParts() (body, buttons []string) {
 // when the item list has to be clipped.
 func (s *State) confirmOverlay() []string {
 	body, buttons := s.confirmParts()
-	return s.fitOverlay(body, buttons, s.renderConfirmFooter())
+	window, _ := s.windowAt(body, s.confirmBudget(), s.ConfirmScroll)
+	return s.fitOverlay(window, buttons, s.renderConfirmFooter())
 }
 
 // renderConfirmFooter shows key hints during confirmation.

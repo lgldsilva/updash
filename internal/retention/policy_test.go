@@ -275,6 +275,10 @@ func TestDirSizeCtxReturnsCancellation(t *testing.T) {
 
 // mkProj scaffolds root/<name>/<children...> with the given file sizes and
 // returns the project path.
+// cacheTagBody is a valid CACHEDIR.TAG: a build dir outside git is only
+// collected when it carries one (see projectguard.go).
+const cacheTagBody = "Signature: 8a477f597d28d172789f06886806bc55\n"
+
 func mkProj(t *testing.T, root, name string, files map[string]string) string {
 	t.Helper()
 	proj := filepath.Join(root, name)
@@ -328,6 +332,9 @@ func TestCollectProjectBuildPaths_recencyProtectsActiveProject(t *testing.T) {
 	// Fully stale project: node_modules eligible.
 	stale := mkProj(t, root, "stale-proj", map[string]string{
 		"node_modules/dep/index.js": "module-bytes",
+		"package.json":              "{}",
+		"package-lock.json":         "{}",
+		"target/CACHEDIR.TAG":       cacheTagBody,
 		"target/app.bin":            "bin-bytes",
 		"src/main.go":               "package main",
 	})
@@ -337,6 +344,7 @@ func TestCollectProjectBuildPaths_recencyProtectsActiveProject(t *testing.T) {
 	// node_modules must be protected even though the root dir looks stale.
 	active := mkProj(t, root, "active-proj", map[string]string{
 		"node_modules/dep/index.js": "module-bytes",
+		"build/CACHEDIR.TAG":        cacheTagBody,
 		"build/out.js":              "bundle-bytes",
 		"src/main.go":               "package main",
 	})
@@ -391,7 +399,7 @@ func TestCollectProjectBuildPaths_symlinkEscape(t *testing.T) {
 	ageTree(t, proj, old)
 
 	// A symlinked project entry must not be walked at all.
-	real := mkProj(t, root, "real-proj", map[string]string{"target/app.bin": "bin-bytes"})
+	real := mkProj(t, root, "real-proj", map[string]string{"target/CACHEDIR.TAG": cacheTagBody, "target/app.bin": "bin-bytes"})
 	ageTree(t, real, old)
 	if err := os.Symlink(real, filepath.Join(root, "alias-proj")); err != nil {
 		t.Fatal(err)
@@ -466,7 +474,7 @@ func TestCollectProjectBuildPaths_partialErrors(t *testing.T) {
 	now := time.Now()
 	old := now.AddDate(0, 0, -120)
 
-	good := mkProj(t, root, "good-proj", map[string]string{"target/app.bin": "bin-bytes"})
+	good := mkProj(t, root, "good-proj", map[string]string{"target/CACHEDIR.TAG": cacheTagBody, "target/app.bin": "bin-bytes"})
 	ageTree(t, good, old)
 
 	bad := mkProj(t, root, "bad-proj", map[string]string{"locked/inner/x.txt": "x"})
@@ -715,14 +723,13 @@ func TestCollectBuildDir_propagatesCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	var out []PathCandidate
-	var total int64
-	var partial []string
-	err := collectBuildDir(ctx, root, path, &out, &total, &partial)
+	rep := &ProjectBuildReport{}
+	c := &projectCollector{root: root, rep: rep}
+	err := c.collectBuildDir(ctx, path)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("collectBuildDir error=%v, want context.Canceled", err)
 	}
-	if len(out) != 0 || total != 0 {
-		t.Fatalf("cancelled sizing must not record candidates: out=%v total=%d", out, total)
+	if len(rep.Candidates) != 0 || rep.Total != 0 {
+		t.Fatalf("cancelled classification must not record candidates: %+v", rep)
 	}
 }

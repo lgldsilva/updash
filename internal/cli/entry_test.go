@@ -14,11 +14,11 @@ import (
 
 func restoreHooks(t *testing.T) {
 	t.Helper()
-	od, os, osf, osfc, oc, ou, opb, epb, enpm, oe, on, opm, of, oi := detectPlatform, runScannerAll, runScannerFiltered, runScannerFilteredForCleanup, cleanOneFn, updateCategory, prepareUpdateBatch, executePreparedBatch, executeNpmSkippingElevated, canElevateNP, nativeMacAvail, promptMacSess, formatBytesFn, stdinIsTTYFn
-	opu := planUpdateCommands
+	od, oc, ou, opb, epb, enpm, oe, on, opm, of, oi := detectPlatform, cleanOneFn, updateCategory, prepareUpdateBatch, executePreparedBatch, executeNpmSkippingElevated, canElevateNP, nativeMacAvail, promptMacSess, formatBytesFn, stdinIsTTYFn
+	opu, osel := planUpdateCommands, runSelection
 	t.Cleanup(func() {
-		planUpdateCommands = opu
-		detectPlatform, runScannerAll, runScannerFiltered, runScannerFilteredForCleanup, cleanOneFn, updateCategory, prepareUpdateBatch, executePreparedBatch = od, os, osf, osfc, oc, ou, opb, epb
+		planUpdateCommands, runSelection = opu, osel
+		detectPlatform, cleanOneFn, updateCategory, prepareUpdateBatch, executePreparedBatch = od, oc, ou, opb, epb
 		executeNpmSkippingElevated = enpm
 		canElevateNP, nativeMacAvail, promptMacSess = oe, on, opm
 		formatBytesFn, stdinIsTTYFn = of, oi
@@ -26,20 +26,14 @@ func restoreHooks(t *testing.T) {
 }
 
 func fakeScan(updates, cleanup []*model.SourceSummary) {
-	runScannerAll = func(ctx context.Context, plat model.PlatformInfo, withCleanup bool) []*model.SourceSummary {
+	scopedFake(func(ctx context.Context, plat model.PlatformInfo, withCleanup bool) []*model.SourceSummary {
 		var all []*model.SourceSummary
 		all = append(all, updates...)
 		if withCleanup {
 			all = append(all, cleanup...)
 		}
 		return all
-	}
-	runScannerFiltered = func(ctx context.Context, plat model.PlatformInfo, withCleanup bool, _ []model.Category) []*model.SourceSummary {
-		return runScannerAll(ctx, plat, withCleanup)
-	}
-	runScannerFilteredForCleanup = func(ctx context.Context, plat model.PlatformInfo, _ []model.Category) []*model.SourceSummary {
-		return runScannerAll(ctx, plat, true)
-	}
+	})
 	executePreparedBatch = func(ctx context.Context, batch *updater.PreparedUpdateBatch, opts updater.Options) []*updater.Result {
 		return updateCategory(ctx, batch.Category(), batch.Items(), opts)
 	}
@@ -168,7 +162,7 @@ func TestRunUpdate_withBatches(t *testing.T) {
 	fakeScan([]*model.SourceSummary{sum}, nil)
 	// After update, verify scan shows clean
 	call := 0
-	runScannerAll = func(ctx context.Context, plat model.PlatformInfo, withCleanup bool) []*model.SourceSummary {
+	scopedFake(func(ctx context.Context, plat model.PlatformInfo, withCleanup bool) []*model.SourceSummary {
 		call++
 		if call == 1 {
 			return []*model.SourceSummary{sum}
@@ -176,7 +170,7 @@ func TestRunUpdate_withBatches(t *testing.T) {
 		return []*model.SourceSummary{{
 			Category: model.CatBrew, Items: []*model.Item{{Name: "ripgrep", Status: model.StatusOK, Category: model.CatBrew}},
 		}}
-	}
+	})
 	updateCategory = func(ctx context.Context, cat model.Category, items []*model.Item, opts updater.Options) []*updater.Result {
 		return []*updater.Result{{Item: items[0], Success: true}}
 	}
@@ -209,9 +203,9 @@ func TestRunUpdate_strictRemaining(t *testing.T) {
 		return []*updater.Result{{Item: items[0], Success: false, Error: "nope"}}
 	}
 	// verify still outdated
-	runScannerAll = func(ctx context.Context, plat model.PlatformInfo, withCleanup bool) []*model.SourceSummary {
+	scopedFake(func(ctx context.Context, plat model.PlatformInfo, withCleanup bool) []*model.SourceSummary {
 		return []*model.SourceSummary{sum}
-	}
+	})
 	detectPlatform = func() model.PlatformInfo { return model.PlatformInfo{OS: "linux"} }
 
 	captureStdout(t, func() {
@@ -287,7 +281,11 @@ func TestRunClean_InfoOnlyUsesTruthfulNoopWording(t *testing.T) {
 func TestRunClean_DryRunWarnsOnInconclusiveScan(t *testing.T) {
 	restoreHooks(t)
 	clean := &model.Item{Name: "cache", Category: model.CatCache, Status: model.StatusCleanCandidate}
-	fakeScan([]*model.SourceSummary{{Category: model.CatNpm, Label: "npm", Items: []*model.Item{{Name: "npm", Category: model.CatNpm, Status: model.StatusUnverified}}}}, []*model.SourceSummary{{Category: model.CatCache, Items: []*model.Item{clean}}})
+	// The unverified probe is a cleanup source: clean never consults update sources.
+	fakeScan(nil, []*model.SourceSummary{
+		{Category: model.CatCache, Label: "caches", Items: []*model.Item{{Name: "probe", Category: model.CatCache, Status: model.StatusUnverified}}},
+		{Category: model.CatCache, Items: []*model.Item{clean}},
+	})
 	cleanOneFn = func(context.Context, *model.Item, cleaner.Options) *cleaner.Result {
 		t.Fatal("dry-run must not execute cleanup")
 		return nil

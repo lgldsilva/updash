@@ -34,6 +34,9 @@ type Config struct {
 type ExitError struct {
 	Code int
 	Err  error
+	// Failed marks a code 2 that also carries a real failure: the process
+	// still exits 2, but it is not a partial result that --all may continue.
+	Failed bool
 }
 
 func (e *ExitError) Error() string { return e.Err.Error() }
@@ -49,39 +52,6 @@ func ExitCode(err error) int {
 		return 2
 	}
 	return 1
-}
-
-func scanForConfig(ctx context.Context, cfg Config, includeCleanup bool, cleanupOnlyArg ...bool) (updates, cleanup []*model.SourceSummary, elapsed time.Duration, err error) {
-	cleanupOnly := len(cleanupOnlyArg) > 0 && cleanupOnlyArg[0]
-	plat := detectPlatform()
-	var categories []model.Category
-	if strings.TrimSpace(cfg.Only) != "" {
-		cat, ok := scanner.CanonicalCategory(plat, includeCleanup, cfg.Only)
-		if !ok {
-			return nil, nil, 0, &ExitError{Code: 2, Err: fmt.Errorf("invalid or unavailable --only category: %q", cfg.Only)}
-		}
-		categories = []model.Category{cat}
-		cfg.Only = string(cat)
-	}
-	start := time.Now()
-	var all []*model.SourceSummary
-	if len(categories) == 0 {
-		all = runScannerAll(ctx, plat, includeCleanup)
-	} else {
-		if cleanupOnly {
-			all = runScannerFilteredForCleanup(ctx, plat, categories)
-		} else {
-			all = runScannerFiltered(ctx, plat, includeCleanup, categories)
-		}
-	}
-	for _, s := range all {
-		if scanner.IsCleanupCategory(s.Category) {
-			cleanup = append(cleanup, s)
-		} else {
-			updates = append(updates, s)
-		}
-	}
-	return updates, cleanup, time.Since(start).Round(time.Millisecond), nil
 }
 
 // partitionConclusive splits each summary by item so one broken probe
@@ -200,10 +170,13 @@ const (
 
 // RunCheck scans and prints results.
 func RunCheck(ctx context.Context, cfg Config) error {
-	updates, cleanup, elapsed, err := scanForConfig(ctx, cfg, true, false)
+	plat := detectPlatform()
+	sel, err := resolvePhase(plat, scanner.ScopeCheck, cfg.Only)
 	if err != nil {
 		return err
 	}
+	cfg = scopedConfig(cfg, sel)
+	updates, cleanup, elapsed := scanPhase(ctx, plat, sel)
 	// --only applies to --check as well (it was silently ignored before).
 	updates = filterCheckResults(updates, cfg.Only)
 	cleanup = filterCheckResults(cleanup, cfg.Only)
@@ -241,15 +214,17 @@ func RunCheck(ctx context.Context, cfg Config) error {
 // RunUpdate updates outdated packages.
 func RunUpdate(ctx context.Context, cfg Config) (int, int, error) {
 	plat := detectPlatform()
-	fmt.Printf(msgScanning, platformLabel(plat))
-	updates, _, _, err := scanForConfig(ctx, cfg, false, false)
+	sel, err := resolvePhase(plat, scanner.ScopeUpdate, cfg.Only)
 	if err != nil {
 		return 0, 0, err
 	}
-	return runUpdateFromScan(ctx, cfg, plat, updates)
+	fmt.Printf(msgScanning, platformLabel(plat))
+	updates, _, _ := scanPhase(ctx, plat, sel)
+	return runUpdateFromScan(ctx, updatePass{plat: plat, sel: sel, cfg: scopedConfig(cfg, sel)}, updates)
 }
 
-func runUpdateFromScan(ctx context.Context, cfg Config, plat model.PlatformInfo, updates []*model.SourceSummary) (int, int, error) {
+func runUpdateFromScan(ctx context.Context, pass updatePass, updates []*model.SourceSummary) (int, int, error) {
+	cfg, plat := pass.cfg, pass.plat
 	conclusive, skippedSums := partitionConclusive(updates)
 	skippedCount := printSkippedSources("update", skippedSums)
 	updates = conclusive
@@ -289,7 +264,7 @@ func runUpdateFromScan(ctx context.Context, cfg Config, plat model.PlatformInfo,
 	fmt.Printf("\n⏱ update %s — %d ok, %d skipped, %d failed\n",
 		time.Since(start).Round(time.Second), ok, skipped, fail)
 
-	return verifyUpdateResults(ctx, cfg, results, ok, fail, skipped, skippedCount)
+	return verifyUpdateResults(ctx, pass, results, ok, fail, skipped, skippedCount)
 }
 
 // emptyUpdateOutcome is the no-outdated path: skip listing already printed,
@@ -306,28 +281,41 @@ func emptyUpdateOutcome(updates []*model.SourceSummary, skipped int) (int, int, 
 	return 0, 0, nil
 }
 
-func verifyUpdateResults(ctx context.Context, cfg Config, results []*updater.Result, ok, fail, skipped, skippedCount int) (int, int, error) {
+func verifyUpdateResults(ctx context.Context, pass updatePass, results []*updater.Result, ok, fail, skipped, skippedCount int) (int, int, error) {
 	fmt.Println("\n🔍 Verifying...")
-	updates2, _, _, verifyErr := scanForConfig(ctx, cfg, false, false)
-	if verifyErr != nil {
-		return ok, fail, verifyErr
-	}
+	updates2, _, _ := scanPhase(ctx, pass.plat, pass.sel)
 	conclusive2, skipped2 := partitionConclusive(updates2)
 	skippedCount += printSkippedSources("verify", skipped2)
 	stats := PrintVerifyReport(conclusive2, results, ok, fail, skipped)
-	return ok, stats.failed, updateOutcomeErr(cfg, stats, skippedCount)
+	return ok, stats.failed, updateOutcomeErr(pass.cfg, stats, skippedCount)
 }
 
 // updateOutcomeErr prefers classified failures / strict leftovers over a
 // partial skip so --update still returns stats.failed on real update errors.
 func updateOutcomeErr(cfg Config, stats verifyStats, skipped int) error {
+	var err error
 	if shouldFailExit(cfg, stats) {
 		if stats.failed > 0 {
-			return fmt.Errorf("%d update(s) failed", stats.failed)
+			err = fmt.Errorf("%d update(s) failed", stats.failed)
+		} else {
+			err = fmt.Errorf("%d item(s) still outdated", stats.remaining)
 		}
-		return fmt.Errorf("%d item(s) still outdated", stats.remaining)
 	}
-	return maybePartial(skipped)
+	return withSkipped(err, skipped)
+}
+
+// withSkipped applies the 2 > 1 > 0 precedence: when inconclusive problems
+// were skipped the result is exit 2, even if err is a failure or a strict
+// leftover. The message of err is kept; a nil err with skips is a plain
+// partial result.
+func withSkipped(err error, skipped int) error {
+	if skipped <= 0 {
+		return err
+	}
+	if err == nil {
+		return partialErr(skipped)
+	}
+	return &ExitError{Code: 2, Failed: true, Err: fmt.Errorf("%w; %d problem(s) skipped: scan contains errors or unverified sources", err, skipped)}
 }
 
 func prepareBatches(ctx context.Context, items []*model.Item) (map[model.Category]*updater.PreparedUpdateBatch, error) {
@@ -373,37 +361,31 @@ func sortedPreparedCategories(batches map[model.Category]*updater.PreparedUpdate
 // RunClean runs cleanup operations.
 func RunClean(ctx context.Context, cfg Config) (int, int, error) {
 	plat := detectPlatform()
-	fmt.Printf(msgScanning, platformLabel(plat))
-	updates, cleanup, _, err := scanForConfig(ctx, cfg, true, true)
+	sel, err := resolvePhase(plat, scanner.ScopeClean, cfg.Only)
 	if err != nil {
 		return 0, 0, err
 	}
-	conclusiveU, skippedU := partitionConclusive(updates)
-	conclusiveC, skippedC := partitionConclusive(cleanup)
-	skippedCount := printSkippedSources("clean", skippedU, skippedC)
-	updates, cleanup = conclusiveU, conclusiveC
+	ok, fail, _, _, err := runCleanPhase(ctx, scopedConfig(cfg, sel), plat, sel)
+	return ok, fail, err
+}
 
-	items := collectCleanable(cleanup, cfg.Only)
+// runCleanPhase scans only the cleanup sources of sel, then plans or runs the
+// candidates. It returns the conclusive cleanup summaries for the caller's
+// informational check, and how many items --skip-password omitted for sudo.
+func runCleanPhase(ctx context.Context, cfg Config, plat model.PlatformInfo, sel scanner.Selection) (ok, fail int, cleanup []*model.SourceSummary, omitted int, err error) {
+	fmt.Printf(msgScanning, platformLabel(plat))
+	_, all, _ := scanPhase(ctx, plat, sel)
+	conclusive, skipped := partitionConclusive(all)
+	skippedCount := printSkippedSources("clean", skipped)
+	printKeptNotes(conclusive)
+	items, omitted := dropNeedsSudo(ctx, cfg, collectCleanable(conclusive, cfg.Only))
 	if len(items) == 0 {
-		if skippedCount > 0 {
-			return 0, 0, partialErr(skippedCount)
-		}
-		if hasInformational(updates, cleanup) {
-			fmt.Println("ℹ No cleanup selected; installed inventory was not affirmatively verified")
-		} else {
-			fmt.Println("✓ Nothing to clean")
-		}
-		return 0, 0, nil
+		return 0, 0, conclusive, omitted, emptyCleanOutcome(conclusive, skippedCount, omitted)
 	}
-
 	if cfg.DryRun {
 		printDryRun("clean", items)
-		if skippedCount > 0 {
-			return 0, 0, partialErr(skippedCount)
-		}
-		return 0, 0, nil
+		return 0, 0, conclusive, omitted, maybePartial(skippedCount)
 	}
-
 	opts := cleaner.DefaultOptions()
 	if !cfg.Verbose {
 		opts.Verbose = false
@@ -412,19 +394,36 @@ func RunClean(ctx context.Context, cfg Config) (int, int, error) {
 
 	fmt.Printf("\n🧹 Cleaning %d item(s)...\n", len(items))
 	start := time.Now()
-	ok, fail, freed := runCleanBatches(ctx, cleanup, items, opts)
+	ok, fail, freed := runCleanBatches(ctx, conclusive, items, opts)
 	fmt.Printf("\n⏱ clean %s — %d ok, %d failed", time.Since(start).Round(time.Second), ok, fail)
 	if freed > 0 {
 		fmt.Printf(", %s freed", cleaner.FormatBytes(freed))
 	}
 	fmt.Println()
+	return ok, fail, conclusive, omitted, cleanResultErr(fail, skippedCount)
+}
+
+// emptyCleanOutcome is the nothing-to-clean path: probes skipped (Code 2) or
+// the truthful noop message. Items omitted for sudo are not "nothing": their
+// count was already printed, so no "Nothing to clean" line follows.
+func emptyCleanOutcome(conclusive []*model.SourceSummary, skipped, omitted int) error {
+	if skipped > 0 {
+		return partialErr(skipped)
+	}
+	if hasInformational(conclusive) {
+		fmt.Println("ℹ No cleanup selected; installed inventory was not affirmatively verified")
+	} else if omitted == 0 {
+		fmt.Println("✓ Nothing to clean")
+	}
+	return nil
+}
+
+func cleanResultErr(fail, skipped int) error {
+	var err error
 	if fail > 0 {
-		return ok, fail, fmt.Errorf("%d clean(s) failed", fail)
+		err = fmt.Errorf("%d clean(s) failed", fail)
 	}
-	if skippedCount > 0 {
-		return ok, fail, partialErr(skippedCount)
-	}
-	return ok, fail, nil
+	return withSkipped(err, skipped)
 }
 
 func hasInformational(groups ...[]*model.SourceSummary) bool {
@@ -456,19 +455,19 @@ func openInfoItem(item *model.Item) bool {
 	return item != nil && item.Status == model.StatusInfo && item.Log == ""
 }
 
-// RunAll updates then cleans.
+// RunAll updates then cleans. Each phase scans only its own sources, and
+// --only is validated once for both phases.
 func RunAll(ctx context.Context, cfg Config) error {
-	updates, cleanup, _, err := scanForConfig(ctx, cfg, true, false)
+	plat := detectPlatform()
+	updSel, cleanSel, err := resolveAllPhases(plat, cfg.Only)
 	if err != nil {
 		return err
 	}
-	plat := detectPlatform()
-	fmt.Printf(msgScanning, platformLabel(plat))
-	uok, ufail, uerr := runUpdateFromScan(ctx, cfg, plat, updates)
+	uok, ufail, updates, uerr := runAllUpdate(ctx, cfg, plat, updSel)
 	if isFatalErr(uerr) {
 		return uerr
 	}
-	cok, cfail, cerr := RunClean(ctx, cfg)
+	cok, cfail, cleanup, cOmitted, cerr := runAllClean(ctx, cfg, plat, cleanSel)
 	if isFatalErr(cerr) && cfail == 0 {
 		return cerr
 	}
@@ -476,13 +475,18 @@ func RunAll(ctx context.Context, cfg Config) error {
 		return err
 	}
 	if uok == 0 && cok == 0 {
-		printNothingDone(hasInformational(updates, cleanup))
+		printNothingDone(hasInformational(updates, cleanup), cOmitted)
 	}
 	return nil
 }
 
-// isFatalErr is an error that aborts RunAll (anything but a partial result).
+// isFatalErr is an error that aborts RunAll: anything but a partial result
+// that carries no failure of its own.
 func isFatalErr(err error) bool {
+	var exitErr *ExitError
+	if errors.As(err, &exitErr) && exitErr.Failed {
+		return true
+	}
 	return err != nil && !isPartialErr(err)
 }
 
@@ -500,9 +504,15 @@ func runAllOutcome(ufail, cfail int, partial bool) error {
 	return nil
 }
 
-func printNothingDone(informational bool) {
+// printNothingDone closes a --all run that changed nothing. Items omitted for
+// sudo were not cleaned, so "up to date and clean" would be false: their count
+// was already printed and nothing more is claimed.
+func printNothingDone(informational bool, omitted int) {
 	if informational {
 		fmt.Println("ℹ No action selected; installed inventory was not affirmatively verified")
+		return
+	}
+	if omitted > 0 {
 		return
 	}
 	fmt.Println("✓ Everything is up to date and clean!")
@@ -536,6 +546,7 @@ func printCleanItemDetail(it *model.Item) {
 		detail = fmt.Sprintf("%s  [%s]", detail, it.KeepPolicy)
 	}
 	fmt.Printf("  • %s\n", detail)
+	printItemPlan(it)
 }
 
 func runOneClean(ctx context.Context, it *model.Item, opts cleaner.Options) (ok, fail int, freed int64) {
@@ -893,6 +904,7 @@ func printDryRun(action string, items []*model.Item) {
 			extra = fmt.Sprintf(" — %s", it.Reclaimable)
 		}
 		fmt.Printf("  • %s (%s)%s\n", it.Name, it.Category, extra)
+		printItemPlan(it)
 	}
 }
 

@@ -34,6 +34,17 @@ func TestExitOnErr_PreservesCLIExitClass(t *testing.T) {
 	}
 }
 
+func TestExitOnUpdateClean_SkippedBeatsFailures(t *testing.T) {
+	// fail>0 must not force 1 over an inconclusive (exit 2) outcome.
+	partial := &cli.ExitError{Code: 2, Err: errors.New("2 clean(s) failed; 1 problem(s) skipped")}
+	if got := exitOnUpdateClean(0, 2, partial); got != 2 {
+		t.Fatalf("exitOnUpdateClean(fail=2, skipped) = %d, want 2", got)
+	}
+	if got := exitOnUpdateClean(0, 2, errors.New("2 clean(s) failed")); got != 1 {
+		t.Fatalf("exitOnUpdateClean(fail=2) = %d, want 1", got)
+	}
+}
+
 func TestParseArgs_UpdateSelf(t *testing.T) {
 	for _, args := range [][]string{{"--update-self"}, {"-u"}} {
 		mode, cfg, err := parseArgs(args)
@@ -86,6 +97,38 @@ func TestParseArgs_UpdateAndCleanIsAll(t *testing.T) {
 				t.Fatalf("cfg = %+v, want only=%q dry=%v verbose=%v", cfg, tt.only, tt.dryRun, tt.verbose)
 			}
 		})
+	}
+}
+
+func TestParseArgs_OnlyRejectsBlankAndNonHeadless(t *testing.T) {
+	rejected := [][]string{
+		{"--only", ""},
+		{"--only", "   "},
+		{"--check", "--only", ""},
+		{"--update", "--only", "\t"},
+		{"--only", "brew"},
+		{"--only", "brew", "--upgrade"},
+		{"--only", "brew", "--help"},
+		{"--only", "brew", "--env-defaults"},
+	}
+	for _, args := range rejected {
+		if _, _, err := parseArgs(args); err == nil {
+			t.Errorf("parseArgs(%q) error = nil, want error", args)
+		}
+	}
+}
+
+func TestParseArgs_OnlyAcceptedWithHeadlessMode(t *testing.T) {
+	accepted := [][]string{
+		{"--check", "--only", "brew"},
+		{"--update", "--only", "brew"},
+		{"--clean", "--only", "docker"},
+		{"--all", "--only", "npm"},
+	}
+	for _, args := range accepted {
+		if _, cfg, err := parseArgs(args); err != nil || cfg.Only == "" {
+			t.Errorf("parseArgs(%q) = cfg.Only %q, err %v; want accepted", args, cfg.Only, err)
+		}
 	}
 }
 

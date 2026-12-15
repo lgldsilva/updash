@@ -479,7 +479,7 @@ func TestState_CancelPasswordAndClearElevation(t *testing.T) {
 	s.ShowPassword = true
 	s.PasswordInput = "x"
 	s.PasswordError = "err"
-	s.ConfirmCmd = func(p *tea.Program) tea.Cmd { return nil }
+	s.ConfirmCmd = func(p Sender) tea.Cmd { return nil }
 	s.PendingUpdateItems = []*model.Item{{Name: "a"}}
 	s.PendingCleanItems = []*model.Item{{Name: "b"}}
 	s.CancelPassword()
@@ -501,7 +501,7 @@ func TestState_ConsumeConfirmCmd_nil(t *testing.T) {
 		t.Fatal("expected nil cmd when ConfirmCmd is nil")
 	}
 	called := false
-	s.ConfirmCmd = func(p *tea.Program) tea.Cmd {
+	s.ConfirmCmd = func(p Sender) tea.Cmd {
 		called = true
 		return nil
 	}
@@ -640,6 +640,7 @@ func TestCollectOutdatedItems_RespectsAppliedFilter(t *testing.T) {
 }
 
 func TestRunUpdateSelected_BlocksPartialCategoryGlobalPlan(t *testing.T) {
+	overrideCategoryGlobalPlanner(t)
 	s := NewWithVersion("", "")
 	first := &model.Item{Name: "git", Category: model.CatApt, Status: model.StatusOutdated, Selected: true}
 	second := &model.Item{Name: "curl", Category: model.CatApt, Status: model.StatusOutdated}
@@ -657,6 +658,7 @@ func TestRunUpdateSelected_BlocksPartialCategoryGlobalPlan(t *testing.T) {
 }
 
 func TestRunUpdateSelected_AllowsCompleteCategoryGlobalPlanOnce(t *testing.T) {
+	overrideCategoryGlobalPlanner(t)
 	s := NewWithVersion("", "")
 	first := &model.Item{Name: "git", Category: model.CatApt, Status: model.StatusOutdated, Selected: true}
 	second := &model.Item{Name: "curl", Category: model.CatApt, Status: model.StatusOutdated, Selected: true}
@@ -728,11 +730,12 @@ func (b *preparedBatchStub) Items() []*model.Item         { return b.items }
 func (b *preparedBatchStub) Plans() []updater.CommandPlan { return b.plans }
 
 func TestNeedsElevationPrompt_UsesPreparedNpmPlan(t *testing.T) {
-	original := prepareUpdateBatch
-	t.Cleanup(func() { prepareUpdateBatch = original })
-	prepareUpdateBatch = func(_ context.Context, cat model.Category, items []*model.Item) (preparedUpdateBatch, error) {
-		return &preparedBatchStub{category: cat, items: items, plans: []updater.CommandPlan{{Name: "npm", Elevated: true}}}, nil
-	}
+	overrideSeams(t, func(s *Seams) {
+		s.PrepareUpdateBatch = func(_ context.Context, cat model.Category, items []*model.Item) (preparedUpdateBatch, error) {
+			return &preparedBatchStub{category: cat, items: items, plans: []updater.CommandPlan{{Name: "npm", Elevated: true}}}, nil
+		}
+		s.PlansRequireElevation = updater.PlansRequireElevation // pure plan inspection, the behaviour under test
+	})
 	s := NewWithVersion("", "")
 	s.Summaries = []*model.SourceSummary{{Category: model.CatNpm, Label: "npm", Items: []*model.Item{{Name: "pkg", Category: model.CatNpm, Status: model.StatusOutdated}}}}
 	if !s.showUpdateConfirm([]*model.Item{{Name: "pkg", Category: model.CatNpm, Status: model.StatusOutdated}}) {
@@ -744,11 +747,11 @@ func TestNeedsElevationPrompt_UsesPreparedNpmPlan(t *testing.T) {
 }
 
 func TestShowUpdateConfirm_BlocksPlannerError(t *testing.T) {
-	original := prepareUpdateBatch
-	t.Cleanup(func() { prepareUpdateBatch = original })
-	prepareUpdateBatch = func(context.Context, model.Category, []*model.Item) (preparedUpdateBatch, error) {
-		return nil, errTest("prefix unavailable")
-	}
+	overrideSeams(t, func(s *Seams) {
+		s.PrepareUpdateBatch = func(context.Context, model.Category, []*model.Item) (preparedUpdateBatch, error) {
+			return nil, errTest("prefix unavailable")
+		}
+	})
 	s := NewWithVersion("", "")
 	s.Summaries = []*model.SourceSummary{{Category: model.CatNpm, Label: "npm", Items: []*model.Item{{Name: "pkg", Category: model.CatNpm, Status: model.StatusOutdated}}}}
 	item := &model.Item{Name: "pkg", Category: model.CatNpm, Status: model.StatusOutdated}
@@ -758,23 +761,21 @@ func TestShowUpdateConfirm_BlocksPlannerError(t *testing.T) {
 }
 
 func TestUpdateConfirmation_PreparesOnceAndExecutesSameBatch(t *testing.T) {
-	originalPrepare, originalExecute := prepareUpdateBatch, executePreparedBatch
-	t.Cleanup(func() {
-		prepareUpdateBatch = originalPrepare
-		executePreparedBatch = originalExecute
-	})
 	prepared := &preparedBatchStub{plans: []updater.CommandPlan{{Name: "npm --prefix", Scope: updater.CommandScopeExact}}}
 	prepareCalls := 0
-	prepareUpdateBatch = func(_ context.Context, cat model.Category, items []*model.Item) (preparedUpdateBatch, error) {
-		prepareCalls++
-		prepared.category, prepared.items = cat, items
-		return prepared, nil
-	}
 	var executed preparedUpdateBatch
-	executePreparedBatch = func(_ context.Context, batch preparedUpdateBatch, _ updater.Options) []*updater.Result {
-		executed = batch
-		return []*updater.Result{{Item: batch.Items()[0], Success: true}}
-	}
+	overrideSeams(t, func(s *Seams) {
+		s.PrepareUpdateBatch = func(_ context.Context, cat model.Category, items []*model.Item) (preparedUpdateBatch, error) {
+			prepareCalls++
+			prepared.category, prepared.items = cat, items
+			return prepared, nil
+		}
+		s.ExecutePreparedBatch = func(_ context.Context, batch preparedUpdateBatch, _ updater.Options) []*updater.Result {
+			executed = batch
+			return []*updater.Result{{Item: batch.Items()[0], Success: true}}
+		}
+		s.PlansRequireElevation = updater.PlansRequireElevation
+	})
 	s := NewWithVersion("", "")
 	s.Summaries = []*model.SourceSummary{{Category: model.CatNpm, Label: "npm", Items: []*model.Item{{Name: "pkg", Category: model.CatNpm, Status: model.StatusOutdated}}}}
 	if !s.showUpdateConfirm([]*model.Item{{Name: "pkg", Category: model.CatNpm, Status: model.StatusOutdated}}) {
@@ -837,7 +838,7 @@ func TestHandlePasswordless(t *testing.T) {
 	t.Run("passwordless proceeds", func(t *testing.T) {
 		s := NewWithVersion("", "")
 		called := false
-		s.ConfirmCmd = func(p *tea.Program) tea.Cmd { called = true; return nil }
+		s.ConfirmCmd = func(p Sender) tea.Cmd { called = true; return nil }
 		s.HandlePasswordless(true, nil)
 		if !called {
 			t.Fatal("pending op should run after passwordless OK")
@@ -849,7 +850,7 @@ func TestHandlePasswordless(t *testing.T) {
 	t.Run("needs password opens dialog", func(t *testing.T) {
 		s := NewWithVersion("", "")
 		called := false
-		s.ConfirmCmd = func(p *tea.Program) tea.Cmd { called = true; return nil }
+		s.ConfirmCmd = func(p Sender) tea.Cmd { called = true; return nil }
 		s.HandlePasswordless(false, nil)
 		if called {
 			t.Fatal("pending op must not run before the password")

@@ -31,9 +31,10 @@ func TestCleanHomelab_agePaths(t *testing.T) {
 		Name:      "dev-cache:maven",
 		Category:  model.CatHomelabClean,
 		PackageID: root,
+		Paths:     []string{oldChild},
 	}
 	// ageDaysForHomelab uses config.DevCacheMaxDays() (90). Force via direct cleanAgePaths.
-	res := cleanAgePaths(it, 14)
+	res := cleanAgePaths(context.Background(), it, 14)
 	if !res.Success {
 		t.Fatalf("res=%+v", res)
 	}
@@ -117,8 +118,13 @@ func projectsBuildsFixture(t *testing.T) (projects, staleNM, activeNM string) {
 	projects = t.TempDir()
 	old := time.Now().AddDate(0, 0, -120)
 
+	// target/ needs a CACHEDIR.TAG and node_modules needs package.json plus a
+	// lockfile: outside git the collector keeps anything less provable.
 	stale := mkCleanerProj(t, projects, "stale", map[string]string{
 		"node_modules/dep/index.js": "module-bytes",
+		"package.json":              "{}",
+		"package-lock.json":         "{}",
+		"target/CACHEDIR.TAG":       "Signature: 8a477f597d28d172789f06886806bc55\n",
 		"target/app.bin":            "bin-bytes",
 	})
 	ageCleanerTree(t, stale, old)
@@ -145,6 +151,7 @@ func TestCleanProjectBuilds_optIn(t *testing.T) {
 		Name:      "dev-cache:projects-builds",
 		Category:  model.CatHomelabClean,
 		PackageID: projects,
+		Paths:     []string{staleNM},
 	}
 	res := cleanOne(context.Background(), it, SilentOptions())
 	if !res.Success {
@@ -244,7 +251,8 @@ func TestCleanHomelab_supersededReleasesKeepsCurrent(t *testing.T) {
 	if err := os.Symlink(filepath.Join(releases, "cur"), filepath.Join(root, "current")); err != nil {
 		t.Fatal(err)
 	}
-	it := &model.Item{Name: "ai-releases:codex-app-server", Category: model.CatHomelabClean, PackageID: releases}
+	it := &model.Item{Name: "ai-releases:codex-app-server", Category: model.CatHomelabClean, PackageID: releases,
+		Paths: []string{filepath.Join(releases, "old")}}
 	res := cleanOne(context.Background(), it, SilentOptions())
 	if !res.Success || res.BytesFreed != 5 {
 		t.Fatalf("res=%+v", res)

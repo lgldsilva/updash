@@ -13,18 +13,6 @@ import (
 	"github.com/lgldsilva/updash/internal/updater"
 )
 
-// Planner seams keep TUI preflight deterministic in tests while production
-// derives scope and elevation from the same command plan the updater executes.
-var (
-	plansRequireElevation = updater.PlansRequireElevation
-	prepareUpdateBatch    = func(ctx context.Context, cat model.Category, items []*model.Item) (preparedUpdateBatch, error) {
-		return updater.PrepareUpdateBatch(ctx, cat, items)
-	}
-	executePreparedBatch = func(ctx context.Context, batch preparedUpdateBatch, opts updater.Options) []*updater.Result {
-		return updater.ExecutePreparedBatch(ctx, batch.(*updater.PreparedUpdateBatch), opts)
-	}
-)
-
 type preparedUpdateBatch interface {
 	Category() model.Category
 	Items() []*model.Item
@@ -102,8 +90,8 @@ func (s *State) submitPassword() tea.Cmd {
 	}
 
 	go func() {
-		sess := elevate.NewSession()
-		if err := sess.Validate(ctx, pw); err != nil {
+		sess, err := seams.ValidateSudo(ctx, pw)
+		if err != nil {
 			program.Send(PasswordResultMsg{Generation: generation, OK: false, Error: err.Error()})
 			return
 		}
@@ -359,11 +347,12 @@ func (s *State) showUpdateConfirm(items []*model.Item) bool {
 		return false
 	}
 	s.ShowConfirm = true
+	s.ConfirmScroll = 0
 	s.ConfirmMsg = confirmMessage("Update", items)
 	s.PendingUpdateItems = items
 	s.PendingUpdateBatches = groups
 	s.PendingUpdateRequiresElevation = preparedGroupsRequireElevation(groups)
-	s.ConfirmCmd = func(program *tea.Program) tea.Cmd {
+	s.ConfirmCmd = func(program Sender) tea.Cmd {
 		return s.startUpdateAll(groups, program)
 	}
 	return true
@@ -394,7 +383,7 @@ func (s *State) partialCategoryGlobalSelection(groups []*preparedUpdateGroup) (s
 
 func preparedGroupsRequireElevation(groups []*preparedUpdateGroup) bool {
 	for _, group := range groups {
-		if plansRequireElevation(group.batch.Plans()) {
+		if seams.PlansRequireElevation(group.batch.Plans()) {
 			return true
 		}
 	}
@@ -471,8 +460,8 @@ func (s *State) runUpdateAll() {
 // Processes each category as a batch and sends progress messages. Workers
 // operate on item copies and an env snapshot; the event loop applies
 // results back onto live items (see items.go).
-func (s *State) startUpdateAll(groups []*preparedUpdateGroup, program *tea.Program) tea.Cmd {
-	if s.Updating {
+func (s *State) startUpdateAll(groups []*preparedUpdateGroup, program Sender) tea.Cmd {
+	if s.refuseBusy("Update") {
 		return nil
 	}
 	s.Updating = true
@@ -508,7 +497,7 @@ func (s *State) startUpdateAll(groups []*preparedUpdateGroup, program *tea.Progr
 
 // runUpdateGroup runs one category batch on the worker goroutine. It only
 // touches the env snapshot and item copies — never State.
-func runUpdateGroup(env workerEnv, group *preparedUpdateGroup, done, total int, program *tea.Program) (ok, fail, n int) {
+func runUpdateGroup(env workerEnv, group *preparedUpdateGroup, done, total int, program Sender) (ok, fail, n int) {
 	items := group.batch.Items()
 	program.Send(UpdateBatchDoneMsg{
 		Generation: env.generation,
@@ -536,8 +525,8 @@ func runUpdateGroup(env workerEnv, group *preparedUpdateGroup, done, total int, 
 // prompting via ElevRequiredMsg when needed. The returned session must back
 // the batch context. A denial is returned as an error and does not mutate
 // items; the caller decides which plans can still run.
-func tryMASElevation(env workerEnv, group *preparedUpdateGroup, program *tea.Program) (*elevate.Session, error) {
-	if !plansRequireElevation(group.batch.Plans()) {
+func tryMASElevation(env workerEnv, group *preparedUpdateGroup, program Sender) (*elevate.Session, error) {
+	if !seams.PlansRequireElevation(group.batch.Plans()) {
 		return env.sess, nil
 	}
 	waitCtx, cancel := context.WithTimeout(env.ctx, updater.BatchTimeout(group.category))
@@ -548,7 +537,7 @@ func tryMASElevation(env workerEnv, group *preparedUpdateGroup, program *tea.Pro
 // resultsAfterElevationDenied skips only the elevated npm prefix groups when
 // the rest of the batch can run without sudo. Every other batch fails closed
 // the way a whole-category elevation denial used to.
-func resultsAfterElevationDenied(env workerEnv, group *preparedUpdateGroup, elevErr error, program *tea.Program) []*updater.Result {
+func resultsAfterElevationDenied(env workerEnv, group *preparedUpdateGroup, elevErr error, program Sender) []*updater.Result {
 	if batch, ok := npmBatchSkippingElevated(group); ok {
 		opts := updater.SilentOptions()
 		log := newOutputLog(program, env.generation)
@@ -575,8 +564,8 @@ func npmBatchSkippingElevated(group *preparedUpdateGroup) (*updater.PreparedUpda
 	return batch, true
 }
 
-func execUpdateBatch(env workerEnv, group *preparedUpdateGroup, program *tea.Program) []*updater.Result {
-	needsElev := plansRequireElevation(group.batch.Plans())
+func execUpdateBatch(env workerEnv, group *preparedUpdateGroup, program Sender) []*updater.Result {
+	needsElev := seams.PlansRequireElevation(group.batch.Plans())
 	cmdCtx := env.ctxWithElev()
 	hasSession := elevate.FromContext(cmdCtx) != nil && elevate.FromContext(cmdCtx).Ready()
 	leaveAlt := needsElev && !hasSession
@@ -585,7 +574,7 @@ func execUpdateBatch(env workerEnv, group *preparedUpdateGroup, program *tea.Pro
 	}
 	opts := updater.SilentOptions()
 	opts.Output = newOutputLog(program, env.generation)
-	results := executePreparedBatch(cmdCtx, group.batch, opts)
+	results := seams.ExecutePreparedBatch(cmdCtx, group.batch, opts)
 	opts.Output.(*outputLog).Flush()
 	if leaveAlt {
 		program.Send(tea.EnterAltScreen())
@@ -655,7 +644,7 @@ func prepareUpdateGroups(ctx context.Context, summaries []*model.SourceSummary, 
 	raw := groupOutdatedByCategory(summaries, copyItems(items))
 	groups := make([]*preparedUpdateGroup, 0, len(raw))
 	for _, group := range raw {
-		batch, err := prepareUpdateBatch(ctx, group.category, group.items)
+		batch, err := seams.PrepareUpdateBatch(ctx, group.category, group.items)
 		if err != nil {
 			return nil, err
 		}
@@ -781,9 +770,11 @@ func (s *State) showCleanConfirm(items []*model.Item) {
 		return
 	}
 	s.ShowConfirm = true
-	s.ConfirmMsg = confirmMessage("Clean", items)
+	s.ConfirmScroll = 0
+	s.ConfirmMsg = fmt.Sprintf("Clean %d item(s)?", len(items))
 	s.PendingCleanItems = items
-	s.ConfirmCmd = func(program *tea.Program) tea.Cmd {
+	s.logCleanPlan(items)
+	s.ConfirmCmd = func(program Sender) tea.Cmd {
 		return s.startCleanSelected(items, program)
 	}
 }
@@ -830,8 +821,8 @@ func (s *State) runCleanAll() {
 // startCleanSelected returns a tea.Cmd that runs cleanup async.
 // Items are processed one-by-one with progress messages, on copies; the
 // event loop applies results back onto live items (see items.go).
-func (s *State) startCleanSelected(items []*model.Item, program *tea.Program) tea.Cmd {
-	if s.Cleaning {
+func (s *State) startCleanSelected(items []*model.Item, program Sender) tea.Cmd {
+	if s.refuseBusy("Clean") {
 		return nil
 	}
 	s.Cleaning = true
@@ -854,24 +845,11 @@ func (s *State) startCleanSelected(items []*model.Item, program *tea.Program) te
 		s.AddLog(fmt.Sprintf("⚠ %d cleanup target(s) blocked: ambiguous source/item identity", blocked), false)
 	}
 
-	go func() {
-		total := len(targets)
-		var totalFreed int64
-		failed := 0
-		defer func() {
-			program.Send(CleanAllDoneMsg{Generation: env.generation, BytesFreed: totalFreed, Failed: failed})
-		}()
-		for i, target := range targets {
-			freed, fail := cleanOneItem(env, target.item, target.source, i, total, program)
-			totalFreed += freed
-			failed += fail
-			rescanCategory(env.ctx, env.platform, program, env.generation, target.item.Category, true)
-		}
-	}()
+	go runCleanWorker(env, targets, program)
 	return s.EnsureTick() // spinner animation runs on the single tick chain (see onTick)
 }
 
-func cleanOneItem(env workerEnv, it *model.Item, source SourceIdentity, i, total int, program *tea.Program) (freed int64, failed int) {
+func cleanOneItem(env workerEnv, it *model.Item, source SourceIdentity, i, total int, program Sender) (freed int64, failed int) {
 	program.Send(CleanBatchDoneMsg{
 		Generation: env.generation,
 		Results:    nil, Done: i, Total: total, Category: it.Name,
@@ -887,7 +865,7 @@ func cleanOneItem(env workerEnv, it *model.Item, source SourceIdentity, i, total
 	}
 	opts := cleaner.SilentOptions()
 	opts.Output = newOutputLog(program, env.generation)
-	results := cleaner.CleanAllWithOptions(cmdCtx, []*model.Item{it}, opts)
+	results := seams.CleanItem(cmdCtx, it, opts)
 	opts.Output.(*outputLog).Flush()
 	cancel()
 	if leaveAlt {
@@ -895,9 +873,10 @@ func cleanOneItem(env workerEnv, it *model.Item, source SourceIdentity, i, total
 	}
 
 	for _, r := range results {
-		if r.Success {
-			freed += r.BytesFreed
-		} else {
+		// A failed item may have removed part of what it listed (stopped
+		// between steps), so its bytes count too.
+		freed += r.BytesFreed
+		if !r.Success {
 			failed++
 		}
 	}

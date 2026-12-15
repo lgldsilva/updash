@@ -33,14 +33,17 @@ scanner/             → Source interface + RunAll() (parallel, max 6 workers)
   ├── npm_prefixes.go  → multi-prefix global npm scan (active + legacy ~/.npm-global; shadowed copies report-only)
   ├── aur_freshness    → AUR RPC info probes (scanner → upgrade/ BoundedClient, bounded HTTP for freshness probes)
   ├── homelab_clean  → retention cleanups (env-driven)
-  └── cleanup.go     → brew/docker/npm/go caches, SDKMAN majors, pacman/yay caches + orphans
+  ├── optin_cleanup.go → opt-in cleanups (apt autoremove, pacman orphans, Docker volumes, snap retain)
+  └── cleanup.go     → brew/docker/npm/go caches, SDKMAN majors, pacman/yay caches
 updater/             → batch updates (brew/mas/npm/opencode plugins/agents)
   ├── runner.go      → exec seam (outputRunner/runUpdateCmd/lookPath) for tests
   └── opencode_health.go → post-update `opencode --version` validation
 cleaner/             → cleanOne + policy.go (age paths, truncate, disk pressure)
-cli/                 → headless + JSON report (gate package ≥90% coverage)
-tui/                 → Bubble Tea async scan/update/clean
-config/env.go        → UPDASH_* retention (wired in cleaner + scanners)
+  └── describe.go    → Describe(item): per-item plan shown by --dry-run, CLI and TUI confirm
+cli/                 → headless + JSON report (gate package ≥90% coverage); scope_phase.go resolves --only per scope
+tui/                 → Bubble Tea async scan/update/clean; seams.go (injectable side effects), cancel.go
+cmd/updash/          → entry point (main.go modes, quit.go cleanup-aware quit)
+config/env.go        → UPDASH_* retention (wired in cleaner + scanners); optin.go → destructive opt-in switches (off by default)
 upgrade/             → release self-update on startup
 model/types.go       → Item, Category, Status, PlatformInfo
 ```
@@ -57,7 +60,9 @@ model/types.go       → Item, Category, Status, PlatformInfo
 
 No test may run a real package manager, prune, uninstall or `sudo` on the host
 running `go test`. `internal/scanner`, `internal/cleaner`, `internal/updater`, `internal/elevate` and `internal/cli` enforce this in
-`TestMain`: scanner exec seams start on a strict mock (an unmocked command
+`TestMain`, and `internal/tui` and `cmd/updash` install `tui.UnmockedSeams()`
+(via `seams` in tui tests and `tui.SetSeams` in cmd/updash), so any cleaner,
+scanner, updater or sudo call that reaches them panics. Scanner exec seams start on a strict mock (an unmocked command
 fails with `exec.ErrNotFound`; `withRealExec(t)` opts a test into the real
 runner only for fixtures it fully controls), and cleaner routes
 `commandContext`/`sudoCommand` through a re-exec of the test binary that
@@ -91,7 +96,7 @@ function without running an install (test seam used by `scripts/install_test.sh`
 ## Coverage / CI gates
 
 - **COVER_PKGS (≥90%)**: `./internal/model/... ./internal/config/... ./internal/sizefmt/... ./internal/cli/... ./internal/retention/... ./internal/upgrade/...`
-- **TEST_IO_PKGS** (race, no floor): scanner, tui, cleaner
+- **TEST_IO_PKGS** (race, no floor): scanner, tui, cleaner, updater, elevate, platform, `./cmd/updash/...` (`ci.yml`)
 - Sonar excludes the same I/O packages from coverage measurement
 - Keep complexity low (Sonar S3776); prefer small helpers over large switches
 - gosec excludes: `G204,G306,G703,G118`
@@ -122,17 +127,35 @@ function without running an install (test seam used by `scripts/install_test.sh`
 - Docker ages: `336h` (14d)
 - Docker builder mode: `age` (use `UPDASH_DOCKER_BUILDER_MODE=all` on CI/homelab)
 - Container log truncate: `50` MB
-- Host logs / AI outputs / dev caches: age in days (30 / 7 / 90)
+- Host logs / AI outputs / dev caches: age in days (30 / 7 / 90); opt-ins listed below stay off unless set
 - Disk pressure: prune aggressively when used% ≥ 85
 - Project build cleanup (`dev-cache:projects-builds`) is **opt-in**: it is only
   scanned/cleaned with `UPDASH_DEV_PROJECTS_CLEAN=1` (also `true`/`on`/`yes`).
   Root dir: `UPDASH_DEV_PROJECTS_DIR` (fallback `~/Projetos` → `~/Projects`).
   Build dirs (`target`/`build`/`dist`/`.next`/`out`/`.turbo`/`__pycache__`/`.pytest_cache`)
-  are always collected; `node_modules` only when the project shows no activity
+  are collected only when provably disposable (`retention/projectguard.go`): inside git,
+  no tracked, no untracked-not-ignored, no nested `.git`; outside git, a valid
+  `CACHEDIR.TAG` (or bytecode-only `__pycache__`, or `node_modules` beside `package.json`
+  + lockfile). `node_modules` only when the project shows no activity
   newer than `UPDASH_DEV_CACHE_MAX_DAYS` (newest mtime of first-level entries).
   Walk never follows symlinks, never collects the projects root itself, stays
   under the canonicalized root, and reports per-project walk/stat failures as
   partial errors (item `Unverified` when nothing trustworthy was collected).
+- Destructive opt-ins are off by default (`config/optin.go`, `config/grok.go`):
+  `UPDASH_PACKAGE_REMOVAL` (apt autoremove, pacman orphans), `UPDASH_DOCKER_VOLUME_PRUNE`,
+  `UPDASH_SNAP_RETAIN` (sudo), `UPDASH_GROK_SESSIONS_CLEAN` (`~/.grok/sessions`).
+  Package removal, volume prune and snap retain are re-checked by the cleaner.
+- Host logs match only `*.log`, `*.log.N`, `*.log.gz` (`retention/hostlogs.go`); releases
+  without a valid `current` link are kept; `_npx` entries are pruned only past the dev-cache age.
+- Container logs are measured: a candidate only when a log exceeds `UPDASH_CONTAINER_LOG_MAX_MB`,
+  and only those paths are truncated; an unmeasurable state is an `info` row.
+- Path and package cleanups run only the approved `Paths`/`Details`; the apt autoremove
+  simulation refuses any removal beyond the approved names and any install.
+  Tool-command cleanups have no path list and run the tool's own scope: `npm cache clean
+  --force`, `go clean -cache`, `brew cleanup -s`, `docker image/builder prune`, `paccache
+  -rk2`, `yay -Sc`, `apt-get autoclean`, Windows `%TEMP%`. Brew runs with
+  `HOMEBREW_NO_AUTOREMOVE=1`; disk pressure prunes images and builder cache only (no
+  stopped containers).
 
 Homelab clean category: `homelab-clean` (`--only homelab-clean`).
 

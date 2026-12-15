@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/lgldsilva/updash/internal/model"
+	"github.com/lgldsilva/updash/internal/retention"
 )
 
 // mockCommands stores canned responses for execCommand.
@@ -139,6 +140,10 @@ func TestMain(m *testing.M) {
 	defaultAURHTTPGet = mockAURHTTPGet
 	defaultAURHTTPHead = mockAURHTTPHead
 	enableMocks()
+	// Project classification runs git through retention; keep it strict here.
+	retention.GitCommand = func(_ context.Context, dir string, args ...string) ([]byte, error) {
+		return nil, fmt.Errorf("unmocked git in %s %v: %w", dir, args, exec.ErrNotFound)
+	}
 	os.Exit(m.Run())
 }
 

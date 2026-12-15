@@ -59,6 +59,8 @@ func scanSDKCandidate(verDir, candidate string) []*model.Item {
 			// not offer a cleanup it will not perform.
 			it.Status, it.RemoveCount, it.Reclaimable = model.StatusInfo, 0, ""
 			it.KeepPolicy = "sdk default unknown (current is not a symlink); not cleaned"
+		} else {
+			it.Paths = sdkVersionPaths(verDir, sdkRemovableVersions(majorVer, latest, defaultVer, installed))
 		}
 		items = append(items, it)
 	}
@@ -82,12 +84,7 @@ func listSDKInstalled(verDir string) []string {
 // sdkMajorItem counts what cleanup would remove for one major: everything but
 // the newest and the `current` default (the cleaner keeps both).
 func sdkMajorItem(candidate, majorVer, latest, defaultVer string, installed []string) *model.Item {
-	removeCount := 0
-	for _, ver := range installed {
-		if getMajorVersion(ver) == majorVer && ver != latest && ver != defaultVer {
-			removeCount++
-		}
-	}
+	removeCount := len(sdkRemovableVersions(majorVer, latest, defaultVer, installed))
 	status := model.StatusOK
 	if removeCount > 0 {
 		status = model.StatusCleanCandidate
@@ -171,4 +168,28 @@ func parseVersionParts(ver string) []int {
 		nums = append(nums, n)
 	}
 	return nums
+}
+
+// sdkRemovableVersions lists the installed versions of one major that cleanup
+// would remove: everything except the newest and the sdk default.
+func sdkRemovableVersions(majorVer, latest, defaultVer string, installed []string) []string {
+	var out []string
+	for _, ver := range installed {
+		if getMajorVersion(ver) == majorVer && ver != latest && ver != defaultVer {
+			out = append(out, ver)
+		}
+	}
+	return out
+}
+
+// sdkVersionPaths maps removable versions to their candidate directories.
+func sdkVersionPaths(verDir string, versions []string) []string {
+	if len(versions) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(versions))
+	for _, ver := range versions {
+		out = append(out, filepath.Join(verDir, ver))
+	}
+	return out
 }

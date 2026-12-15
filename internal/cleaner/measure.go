@@ -66,9 +66,9 @@ func cacheMeasurePaths(item *model.Item) []string {
 		return goCachePaths()
 	case strings.HasPrefix(item.Name, "npm"):
 		return npmCachePaths(home)
-	case strings.HasPrefix(item.Name, "apt"):
+	case item.Name == nameAptCache:
 		return []string{"/var/cache/apt"}
-	case strings.HasPrefix(item.Name, "pacman"):
+	case item.Name == namePacmanCache:
 		return []string{"/var/cache/pacman/pkg"}
 	case strings.HasPrefix(item.Name, "yay"):
 		return firstExistingPath(filepath.Join(home, ".cache", "yay"))

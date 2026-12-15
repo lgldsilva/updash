@@ -11,8 +11,6 @@ func TestPacmanCleanCmdForItem(t *testing.T) {
 		want []string
 	}{
 		{"pacman-cache", []string{"paccache", "-rk2"}},
-		{"pacman-orphans", []string{"bash", "-c",
-			`orphans=$(pacman -Qtdq); if [ -n "$orphans" ]; then echo "$orphans" | pacman -Rns - --noconfirm; else echo "no orphans"; fi`}},
 		{"yay-cache", []string{"yay", "-Sc", "--aur", "--noconfirm"}},
 		{"brew-cache", nil},
 	}
@@ -24,12 +22,11 @@ func TestPacmanCleanCmdForItem(t *testing.T) {
 	}
 }
 
-func TestPacmanCleanCmdForItem_OrphansOnlyTargetsOrphans(t *testing.T) {
-	// The orphans branch must win over the broader "pacman" prefix (which
-	// would run paccache and never remove the orphans).
-	got := pacmanCleanCmdForItem("pacman-orphans")
-	if len(got) == 0 || got[0] != "bash" {
-		t.Fatalf("orphans must route to the removal script, got %v", got)
+func TestPacmanCleanCmdForItem_OrphansAreNotPaccache(t *testing.T) {
+	// pacman-orphans removes approved names (packages.go). The cache command
+	// must never answer for it, or the orphans would never be removed.
+	if got := pacmanCleanCmdForItem("pacman-orphans"); got != nil {
+		t.Fatalf("orphans must not route to a cache command, got %v", got)
 	}
 }
 
