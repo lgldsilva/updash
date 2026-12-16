@@ -46,6 +46,18 @@ func mkTree(t *testing.T, dir, name string, days int) string {
 	return p
 }
 
+// canonicalTempDir is t.TempDir with symlinks resolved. The collectors return
+// canonical paths and approved Paths must match them exactly; on macOS /var is
+// a link to /private/var.
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // mkFile writes a file at p with a stale mtime.
 func mkFile(t *testing.T, p string, days int) string {
 	t.Helper()
@@ -98,7 +110,7 @@ func TestAgePaths_EmptyPathsRemovesNothing(t *testing.T) {
 // Regression: host-logs used to delete every old entry under ~/.local/state,
 // including application state and crash dumps. Only rotated *.log files may go.
 func TestHostLogs_RemovesOnlyRotatedLogFiles(t *testing.T) {
-	home := t.TempDir()
+	home := canonicalTempDir(t)
 	t.Setenv("HOME", home)
 	state := filepath.Join(home, ".local", "state")
 	rotated := mkFile(t, filepath.Join(state, "app", "daemon.log.1"), 40)

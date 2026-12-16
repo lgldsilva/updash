@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -56,11 +57,18 @@ func TestRunGit_hardenedInvocation(t *testing.T) {
 			t.Fatalf("inherited %s reached git:\n%s", banned, env)
 		}
 	}
-	for _, want := range []string{"export GIT_OPTIONAL_LOCKS='0'", "export HOME='" + home + "'"} {
-		if !strings.Contains(string(env), want) {
-			t.Fatalf("missing %s in git env:\n%s", want, env)
+	for name, value := range map[string]string{"GIT_OPTIONAL_LOCKS": "0", "HOME": home} {
+		if !hasExport(string(env), name, value) {
+			t.Fatalf("missing %s=%s in git env:\n%s", name, value, env)
 		}
 	}
+}
+
+// hasExport reports `export NAME=value` in the output of `export -p`, whose
+// quoting differs between sh implementations ('v' under dash, "v" on macOS).
+func hasExport(env, name, value string) bool {
+	re := regexp.MustCompile(`export ` + name + `=['"]` + regexp.QuoteMeta(value) + `['"]`)
+	return re.MatchString(env)
 }
 
 func TestGitEnvAllowlist(t *testing.T) {

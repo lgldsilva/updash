@@ -115,7 +115,7 @@ func ageCleanerTree(t *testing.T, root string, mt time.Time) {
 
 func projectsBuildsFixture(t *testing.T) (projects, staleNM, activeNM string) {
 	t.Helper()
-	projects = t.TempDir()
+	projects = canonicalTempDir(t)
 	old := time.Now().AddDate(0, 0, -120)
 
 	// target/ needs a CACHEDIR.TAG and node_modules needs package.json plus a
