@@ -71,12 +71,19 @@ func printItemPlan(it *model.Item) {
 	}
 }
 
+func printDisabledDockerPolicy(it *model.Item) {
+	if it != nil && it.Category == model.CatDockerClean && it.Status == model.StatusInfo && it.KeepPolicy != "" && it.Log == it.KeepPolicy {
+		fmt.Printf("  ⊘ %s: %s\n", it.Name, it.KeepPolicy)
+	}
+}
+
 // printKeptNotes reports what the scan kept for rows that are not cleanup
 // candidates. collectCleanable drops those rows, so their Preserved entries
 // would otherwise never reach the operator.
 func printKeptNotes(summaries []*model.SourceSummary) {
 	for _, s := range summaries {
 		for _, it := range s.Items {
+			printDisabledDockerPolicy(it)
 			if it == nil || it.Status == model.StatusCleanCandidate || len(it.Preserved) == 0 {
 				continue
 			}
@@ -86,4 +93,11 @@ func printKeptNotes(summaries []*model.SourceSummary) {
 			}
 		}
 	}
+}
+
+func removalSummary(count int) string {
+	if count == 1 {
+		return "removed 1 container"
+	}
+	return fmt.Sprintf("removed %d containers", count)
 }

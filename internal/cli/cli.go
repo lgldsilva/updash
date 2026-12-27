@@ -558,12 +558,20 @@ func runOneClean(ctx context.Context, it *model.Item, opts cleaner.Options) (ok,
 		if errMsg == "" {
 			errMsg = "failed"
 		}
+		if r.RemovedContainers > 0 {
+			errMsg = fmt.Sprintf("%s before failure: %s", removalSummary(r.RemovedContainers), errMsg)
+		}
 		fmt.Printf(msgItemFail, it.Name, errMsg)
 		return 0, 1, 0
 	}
-	if r.BytesFreed > 0 {
+	switch {
+	case r.BytesFreed > 0:
 		fmt.Printf("  ✓ %s (freed %s)\n", it.Name, formatBytesFn(r.BytesFreed))
-	} else {
+	case r.RemovedContainers > 0:
+		fmt.Printf("  ✓ %s (%s)\n", it.Name, removalSummary(r.RemovedContainers))
+	case it.Category == model.CatDockerClean:
+		fmt.Printf("  ✓ %s (completed)\n", it.Name)
+	default:
 		fmt.Printf("  ✓ %s (nothing to remove)\n", it.Name)
 	}
 	return 1, 0, r.BytesFreed

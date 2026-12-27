@@ -34,21 +34,12 @@ func DockerImagePruneArgs() []string {
 	return append(args, dockerForceFlag)
 }
 
-// DockerContainerPruneArgs returns args for stopped-container prune with age filter.
-func DockerContainerPruneArgs() []string {
-	args := []string{"container", dockerPruneCommand, dockerForceFlag}
-	return append(args, untilFilter(DockerContainerMaxAge())...)
-}
+// DockerContainerPruneArgs returns nil when native prune is unsafe or disabled.
+func DockerContainerPruneArgs() []string { return ContainerPrunePolicy().PruneArgs() }
 
 // DockerVolumePruneArgs returns args for unused volume prune (no age filter).
 func DockerVolumePruneArgs() []string {
 	return []string{"volume", dockerPruneCommand, dockerForceFlag}
-}
-
-// DockerSystemPruneArgs returns args for system prune with image age filter.
-func DockerSystemPruneArgs() []string {
-	args := []string{"system", dockerPruneCommand, "-af"}
-	return append(args, untilFilter(DockerImageMaxAge())...)
 }
 
 // DockerResourceKeepPolicy is the human-readable prune policy for a
@@ -65,10 +56,10 @@ func DockerResourceKeepPolicy(typ string) string {
 	case strings.Contains(typ, "image"):
 		return "image prune -a " + dockerUntilPref + DockerImageMaxAge()
 	case strings.Contains(typ, "container"):
-		return "container prune " + dockerUntilPref + DockerContainerMaxAge()
+		return ContainerPrunePolicy().Description()
 	case strings.Contains(typ, "volume"):
 		return "volume prune unused"
 	default:
-		return "system prune " + dockerUntilPref + DockerImageMaxAge()
+		return "unknown Docker resource: cleanup disabled"
 	}
 }

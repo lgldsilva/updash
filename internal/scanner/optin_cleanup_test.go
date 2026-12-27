@@ -224,3 +224,25 @@ func containsEnv(env []string, want string) bool {
 	}
 	return false
 }
+
+func TestDockerSkipContainerCandidates(t *testing.T) {
+	enableMocks()
+	defer disableMocks()
+	t.Setenv("UPDASH_DOCKER_EPHEMERAL_PATTERNS", "")
+	setMock("docker", dfArgs(), "Containers\t2GB\t1GB\nImages\t1GB\t500MB\n", nil)
+	for _, skip := range []string{"yes", "false"} {
+		t.Setenv("UPDASH_DOCKER_SKIP_CONTAINER_PRUNE", skip)
+		items, err := (&DockerCleanSource{}).Scan(t.Context(), model.PlatformInfo{})
+		if err != nil || len(items) != 2 || items[1].Status != model.StatusCleanCandidate {
+			t.Fatalf("skip=%s: %v, %v", skip, items, err)
+		}
+		it := items[0]
+		if skip == "yes" {
+			if it.Status != model.StatusInfo || it.Reclaimable != "" || !strings.Contains(it.Log, "disabled") {
+				t.Fatalf("disabled container cleanup counted: %+v", it)
+			}
+		} else if it.Status != model.StatusCleanCandidate || it.Reclaimable != "1GB" {
+			t.Fatalf("enabled container cleanup missing: %+v", it)
+		}
+	}
+}

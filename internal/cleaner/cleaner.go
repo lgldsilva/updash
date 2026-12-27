@@ -22,11 +22,12 @@ import (
 
 // Result holds the outcome of a cleanup operation.
 type Result struct {
-	Item       *model.Item
-	Success    bool
-	Output     string
-	Error      string
-	BytesFreed int64 // disk space reclaimed when measurable
+	Item              *model.Item
+	Success           bool
+	Output            string
+	Error             string
+	BytesFreed        int64 // disk space reclaimed when measurable
+	RemovedContainers int   // confirmed individual docker rm successes, even on partial failure
 }
 
 // CleanAllWithOptions runs cleanup with the given execution options.
@@ -284,7 +285,11 @@ func cleanDocker(ctx context.Context, item *model.Item, opts Options) *Result {
 		// Volumes hold data (databases, uploads). Without the opt-in nothing is pruned (C8).
 		return optOutResult(item, msgVolumeOptIn)
 	}
-	return runCmd(ctx, item, opts, cleanerDocker, dockerPruneArgsForItem(item.Name)...)
+	args := dockerPruneArgsForItem(item.Name)
+	if len(args) == 0 {
+		return cleanWithoutPrune(ctx, item)
+	}
+	return runCmd(ctx, item, opts, cleanerDocker, args...)
 }
 
 // splitDockerPSLine parses "<id>\t<names>\t<running-for>".
@@ -360,7 +365,7 @@ func dockerPruneArgsForItem(name string) []string {
 	case strings.Contains(name, "volume"):
 		return config.DockerVolumePruneArgs()
 	default:
-		return config.DockerSystemPruneArgs()
+		return nil
 	}
 }
 

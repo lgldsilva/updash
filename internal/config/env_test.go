@@ -199,3 +199,28 @@ func mustMkdir(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 }
+
+func resetContainerEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{envPreserve, envLabels, envProjects, envSkip, "UPDASH_DOCKER_CONTAINER_MAX_AGE"} {
+		t.Setenv(key, "")
+	}
+}
+
+func TestContainerEnv(t *testing.T) {
+	resetContainerEnv(t)
+	for _, v := range []string{envPreserve + "=true ", envSkip + "=false ", envLabels + "= ", envProjects + "= "} {
+		if !strings.Contains(EnvDefaults(), v) {
+			t.Errorf("missing %q", v)
+		}
+	}
+	t.Setenv(envPreserve, " OFF ")
+	t.Setenv(envSkip, "yes")
+	t.Setenv(envLabels, " a=b, ,other ")
+	t.Setenv(envProjects, " one,two ")
+	for _, v := range []string{envPreserve + "=false ", envSkip + "=true ", envLabels + "=a=b,other ", envProjects + "=one,two "} {
+		if !strings.Contains(EnvDefaults(), v) {
+			t.Errorf("missing %q", v)
+		}
+	}
+}

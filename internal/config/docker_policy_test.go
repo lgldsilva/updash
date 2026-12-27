@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/quick"
 )
 
 func TestDockerBuilderPruneArgs_modeAll(t *testing.T) {
@@ -55,9 +56,10 @@ func TestDockerImagePruneArgs(t *testing.T) {
 }
 
 func TestDockerContainerPruneArgs(t *testing.T) {
+	resetContainerEnv(t)
 	t.Setenv("UPDASH_DOCKER_CONTAINER_MAX_AGE", "24h")
 	got := DockerContainerPruneArgs()
-	want := []string{"container", "prune", "-f", "--filter", "until=24h"}
+	want := []string{"container", "prune", "-f", "--filter", "until=24h", "--filter", "label!=sablier.enable=true"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -71,16 +73,8 @@ func TestDockerVolumePruneArgs(t *testing.T) {
 	}
 }
 
-func TestDockerSystemPruneArgs(t *testing.T) {
-	t.Setenv("UPDASH_DOCKER_IMAGE_MAX_AGE", "48h")
-	got := DockerSystemPruneArgs()
-	want := []string{"system", "prune", "-af", "--filter", "until=48h"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
-	}
-}
-
 func TestDockerResourceKeepPolicy(t *testing.T) {
+	resetContainerEnv(t)
 	t.Setenv("UPDASH_DOCKER_IMAGE_MAX_AGE", "10h")
 	t.Setenv("UPDASH_DOCKER_BUILDER_MAX_AGE", "20h")
 	t.Setenv("UPDASH_DOCKER_CONTAINER_MAX_AGE", "30h")
@@ -105,7 +99,7 @@ func TestDockerResourceKeepPolicy(t *testing.T) {
 		}
 	})
 	t.Run("containers", func(t *testing.T) {
-		if got := DockerResourceKeepPolicy("Containers"); got != "container prune until=30h" {
+		if got := DockerResourceKeepPolicy("Containers"); got != "container prune until=30h label!=sablier.enable=true" {
 			t.Fatalf("got %q", got)
 		}
 	})
@@ -114,9 +108,54 @@ func TestDockerResourceKeepPolicy(t *testing.T) {
 			t.Fatalf("got %q", got)
 		}
 	})
-	t.Run("unknown falls back to system", func(t *testing.T) {
-		if got := DockerResourceKeepPolicy("something-else"); got != "system prune until=10h" {
+	t.Run("unknown skipped", func(t *testing.T) {
+		if got := DockerResourceKeepPolicy("something-else"); got != "unknown Docker resource: cleanup disabled" {
 			t.Fatalf("got %q", got)
 		}
 	})
+}
+
+func TestContainerExclusions(t *testing.T) {
+	resetContainerEnv(t)
+	t.Setenv(envPreserve, "false")
+	if got := DockerContainerPruneArgs(); len(got) != 5 {
+		t.Fatal(got)
+	}
+	t.Setenv(envProjects, " team-a,team-a, ")
+	if got := DockerContainerPruneArgs(); len(got) != 7 || got[6] != "label!=com.docker.compose.project=team-a" {
+		t.Fatal(got)
+	}
+	t.Setenv(envPreserve, "true")
+	t.Setenv(envProjects, "team-a,team-b")
+	t.Setenv(envLabels, "label!=keep,token=x=y,com.docker.compose.project=team-a")
+	p := ContainerPrunePolicy()
+	if p.PruneArgs() != nil || len(p.Exclusions) != 5 || !strings.Contains(p.Description(), "label!=com.docker.compose.project=team-b") {
+		t.Fatal(p)
+	}
+	for k, v := range map[string]string{"keep": "", "token": "x=y", "com.docker.compose.project": "team-b", "sablier.enable": "true"} {
+		if !p.Protects(map[string]string{k: v}) {
+			t.Errorf("lost %s", k)
+		}
+	}
+	if err := quick.Check(func(value string) bool {
+		return p.Protects(map[string]string{"sablier.enable": value}) == (value == "true") && p.Protects(map[string]string{"keep": value})
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envSkip, "1")
+	if DockerContainerPruneArgs() != nil || !strings.Contains(DockerResourceKeepPolicy("containers"), "disabled") {
+		t.Fatal("skip ignored")
+	}
+}
+
+func TestInvalidContainerPolicy(t *testing.T) {
+	for k, v := range map[string]string{envSkip: "typo", envPreserve: "typo", envLabels: "label!=", envProjects: "bad/project", "UPDASH_DOCKER_CONTAINER_MAX_AGE": "-1h"} {
+		resetContainerEnv(t)
+		t.Setenv(envLabels, "keep")
+		t.Setenv(k, v)
+		p := ContainerPrunePolicy()
+		if p.Err == nil || p.PruneArgs() != nil || !strings.Contains(p.Description(), "blocked") {
+			t.Errorf("%s: %+v", k, p)
+		}
+	}
 }

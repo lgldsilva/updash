@@ -603,3 +603,61 @@ func TestRunUpdateBatches_linux(t *testing.T) {
 	})
 	_ = out
 }
+
+func TestDockerZeroByteSuccess(t *testing.T) {
+	restoreHooks(t)
+	it := &model.Item{Name: "docker containers", Category: model.CatDockerClean}
+	cleanOneFn = func(context.Context, *model.Item, cleaner.Options) *cleaner.Result {
+		return &cleaner.Result{Item: it, Success: true, Output: "Total reclaimed space: 0B"}
+	}
+	out := captureStdout(t, func() {
+		runOneClean(t.Context(), it, cleaner.Options{})
+	})
+	if strings.Contains(out, "nothing to remove") || !strings.Contains(out, "completed") {
+		t.Fatalf("zero measured bytes cannot prove no removals: %q", out)
+	}
+}
+
+func TestDockerRemovalSummary(t *testing.T) {
+	restoreHooks(t)
+	it := &model.Item{Name: "docker containers", Category: model.CatDockerClean}
+	for _, success := range []bool{true, false} {
+		cleanOneFn = func(context.Context, *model.Item, cleaner.Options) *cleaner.Result {
+			return &cleaner.Result{Item: it, Success: success, RemovedContainers: 2, Error: "rm failed"}
+		}
+		out := captureStdout(t, func() {
+			ok, fail, freed := runOneClean(t.Context(), it, cleaner.Options{})
+			if (ok == 1) != success || ok+fail != 1 || freed != 0 {
+				t.Fatalf("ok=%d fail=%d freed=%d", ok, fail, freed)
+			}
+		})
+		if !strings.Contains(out, "removed 2 containers") || strings.Contains(out, "rm failed") == success {
+			t.Fatalf("success=%t: %q", success, out)
+		}
+	}
+}
+
+func TestDockerDisabledPolicyVisible(t *testing.T) {
+	const reason = "container prune disabled by UPDASH_DOCKER_SKIP_CONTAINER_PRUNE"
+	s := &model.SourceSummary{Category: model.CatDockerClean, Items: []*model.Item{
+		{Name: "docker containers", Category: model.CatDockerClean, Status: model.StatusInfo, Log: reason, KeepPolicy: reason},
+	}}
+	group := []*model.SourceSummary{s}
+	for want := 0; want <= 1; want++ {
+		rep := BuildCheckReport(nil, group)
+		if rep.Cleanable != want || rep.Info != 1 || rep.Unverified != 0 || hasInformational(group) {
+			t.Fatalf("unexpected report: %+v", rep)
+		}
+		out := captureStdout(t, func() {
+			_, count, _, _ := printCheckEnhanced(nil, group)
+			if count != want {
+				t.Fatalf("count=%d want=%d", count, want)
+			}
+			printKeptNotes(group)
+		})
+		if strings.Count(out, reason) != 2 || strings.Contains(out, "not affirmatively verified") {
+			t.Errorf("missing policy in check or clean: %q", out)
+		}
+		s.Items = append(s.Items, &model.Item{Name: "docker images", Status: model.StatusCleanCandidate})
+	}
+}
