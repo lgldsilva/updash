@@ -183,6 +183,7 @@ func printAgentSummary(s *model.SourceSummary) (outdated, needsSudo, manualOnly 
 func printCleanupSummary(s *model.SourceSummary) int {
 	count := 0
 	for _, it := range s.Items {
+		printDisabledDockerPolicy(it)
 		if it.Status == model.StatusCleanCandidate {
 			count++
 		}

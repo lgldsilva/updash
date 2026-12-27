@@ -116,9 +116,8 @@ func isPacmanNoMatch(err error, out []byte) bool {
 	return errors.As(err, &exitErr) && exitErr.ExitCode() == pacmanNoMatchCode && strings.TrimSpace(string(out)) == ""
 }
 
-// dockerDfItem builds the line for one `docker system df` row. Local volumes
-// are a removal candidate only with UPDASH_DOCKER_VOLUME_PRUNE; otherwise the
-// row stays visible as an informational line with its reason.
+// dockerDfItem builds the line for one `docker system df` row. Disabled cleanups
+// stay visible without contributing candidates or reclaimable bytes.
 func dockerDfItem(typ, size, reclaim string) *model.Item {
 	it := &model.Item{
 		Name:        "docker " + typ,
@@ -128,11 +127,16 @@ func dockerDfItem(typ, size, reclaim string) *model.Item {
 		Status:      model.StatusCleanCandidate,
 		KeepPolicy:  config.DockerResourceKeepPolicy(typ),
 	}
-	if typ == dockerVolumesType && !config.DockerVolumePruneEnabled() {
-		it.Status = model.StatusInfo
-		it.Reclaimable = ""
+	switch {
+	case typ == dockerVolumesType && !config.DockerVolumePruneEnabled():
 		it.Log = msgVolumeOptIn
+	case typ == "containers" && config.ContainerPrunePolicy().Skip:
+		it.Log = it.KeepPolicy
+	default:
+		return it
 	}
+	it.Status = model.StatusInfo
+	it.Reclaimable = ""
 	return it
 }
 

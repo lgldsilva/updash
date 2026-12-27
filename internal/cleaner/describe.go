@@ -162,7 +162,11 @@ func describeHomelab(item *model.Item) []string {
 
 // dockerLine is the docker command for an item name (see dockerPruneArgsForItem).
 func dockerLine(name string) []string {
-	return []string{commandLine(false, append([]string{cleanerDocker}, dockerPruneArgsForItem(name)...))}
+	args := dockerPruneArgsForItem(name)
+	if len(args) == 0 {
+		return []string{config.DockerResourceKeepPolicy(name)}
+	}
+	return []string{commandLine(false, append([]string{cleanerDocker}, args...))}
 }
 
 // truncateLines renders one "truncate <path>" line per container log path.

@@ -86,10 +86,11 @@ func TestRunCmd_Failure(t *testing.T) {
 }
 
 func TestCleanDocker_Routes(t *testing.T) {
+	containerItem(t)
 	ctx := context.Background()
 	opts := SilentOptions()
 	// Volumes are not routed here: they need UPDASH_DOCKER_VOLUME_PRUNE (C8, cache_gates_test.go).
-	names := []string{"docker images", "docker build cache", "docker containers", "docker misc"}
+	names := []string{"docker images", "docker build cache", "docker containers"}
 	for _, name := range names {
 		log := recordExec(t)
 		item := &model.Item{Name: name, Category: model.CatDockerClean}
@@ -105,6 +106,7 @@ func TestCleanDocker_Routes(t *testing.T) {
 }
 
 func TestDockerPruneArgsForItem(t *testing.T) {
+	containerItem(t)
 	t.Setenv("UPDASH_DOCKER_BUILDER_MODE", "all")
 	t.Setenv("UPDASH_DOCKER_IMAGE_MAX_AGE", "12h")
 	t.Setenv("UPDASH_DOCKER_CONTAINER_MAX_AGE", "6h")
@@ -115,9 +117,9 @@ func TestDockerPruneArgsForItem(t *testing.T) {
 	}{
 		{"docker images", []string{"image", "prune", "-a", "--filter", "until=12h", "-f"}},
 		{"docker build cache", []string{"builder", "prune", "-af"}},
-		{"docker containers", []string{"container", "prune", "-f", "--filter", "until=6h"}},
+		{"docker containers", []string{"container", "prune", "-f", "--filter", "until=6h", "--filter", "label!=sablier.enable=true"}},
 		{"docker volumes", []string{"volume", "prune", "-f"}},
-		{"docker misc", []string{"system", "prune", "-af", "--filter", "until=12h"}},
+		{"docker misc", nil},
 	}
 	for _, tc := range cases {
 		got := dockerPruneArgsForItem(tc.name)

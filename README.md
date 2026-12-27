@@ -253,6 +253,10 @@ updash --env-defaults
 | `UPDASH_DOCKER_BUILDER_MODE` | `age` | `age` = `until=<max>`; **`all`** = `builder prune -af` (no until) |
 | `UPDASH_DOCKER_BUILDER_MAX_AGE` | `336h` | builder prune `until=` (**only when mode=`age`**) |
 | `UPDASH_DOCKER_CONTAINER_MAX_AGE` | `336h` | container prune |
+| `UPDASH_DOCKER_PRESERVE_SABLIER` | `true` | Keep stopped containers labeled `sablier.enable=true` |
+| `UPDASH_DOCKER_EXCLUDE_LABELS` | empty | Comma-separated label keys or exact `key=value` pairs |
+| `UPDASH_DOCKER_EXCLUDE_PROJECTS` | empty | Comma-separated Compose project names |
+| `UPDASH_DOCKER_SKIP_CONTAINER_PRUNE` | `false` | Disable stopped-container cleanup entirely |
 | `UPDASH_CONTAINER_LOG_MAX_MB` | `50` | truncate large container logs |
 | `UPDASH_HOST_LOG_MAX_DAYS` | `30` | user/host log age |
 | `UPDASH_DISK_PRESSURE_PCT` | `85` | aggressive docker prune when disk full |
@@ -295,6 +299,34 @@ naming the variable; package removal produces no row.
   and the Windows `%TEMP%` delete.
 - `--dry-run` and the cleanup confirmation print each item's paths, details,
   commands and any `kept <path>: <reason>` entries the scan deliberately kept.
+
+### Stopped Docker containers
+
+Updash keeps a container if **any** exclusion matches. For Sablier services
+selected through `?names=` without a Sablier label, list their Compose projects.
+
+```sh
+export UPDASH_DOCKER_EXCLUDE_PROJECTS=corp-platform,frankmd
+export UPDASH_DOCKER_EXCLUDE_LABELS=keep,owner=ops
+updash --clean --only docker --dry-run
+```
+
+Each project adds `com.docker.compose.project=<name>`. Lists ignore surrounding
+spaces, empty entries and duplicates. Labels also accept a leading `label!=`.
+A key alone matches any value. Set `UPDASH_DOCKER_PRESERVE_SABLIER=false` to
+remove only the built-in exclusion. Both switches accept true/false, yes/no,
+on/off or 1/0. Invalid switches or malformed keys/projects block container cleanup.
+
+With zero or one exclusion, updash uses native container prune. Docker combines
+[multiple negative filters](https://docs.docker.com/engine/cli/filter/#multiple-negated-filters)
+so that only containers matching **all** labels would survive. With multiple
+exclusions, updash instead checks creation time against the daemon clock and
+inspects labels per full ID. This requires a positive Go duration such as
+`168h`. Only older created, exited or dead containers qualify for `docker rm`
+without force. Probe errors stop further removals. The dry run shows the policy,
+not a list of IDs. Docker's reclaimable estimate includes protected containers.
+Disk pressure cleans images and builder cache only. The separate opt-in reap
+of running ephemeral containers is unchanged.
 
 ### Project build cleanup (opt-in)
 
