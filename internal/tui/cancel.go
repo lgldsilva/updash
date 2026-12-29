@@ -60,10 +60,24 @@ func (s *State) FinishCleanup() {
 	}
 }
 
-// LogCleanupCancelled reports a cancelled cleanup: what was freed and how many
-// items were never started. Per-item results were already logged as they ran.
+// Progress includes confirmed work even if cleanup failed or was cancelled.
+func (msg CleanAllDoneMsg) Progress() string {
+	if msg.RemovedContainers > 0 {
+		removed := cleaner.ContainerRemovalSummary(msg.RemovedContainers)
+		if msg.BytesFreed > 0 {
+			removed += ", " + cleaner.FormatBytes(msg.BytesFreed) + " freed"
+		}
+		return removed
+	}
+	if msg.BytesFreed > 0 || msg.Cancelled {
+		return cleaner.FormatBytes(msg.BytesFreed) + " freed"
+	}
+	return ""
+}
+
+// LogCleanupCancelled reports a cancelled cleanup and the items never started.
 func (s *State) LogCleanupCancelled(msg CleanAllDoneMsg) {
-	freed := cleaner.FormatBytes(msg.BytesFreed)
-	s.LastSummary = fmt.Sprintf("⚠ Cleanup cancelled — %s freed, %d item(s) not started", freed, msg.Skipped)
-	s.AddLog(fmt.Sprintf("Cleanup cancelled — %s freed, %d item(s) not started", freed, msg.Skipped), false)
+	summary := fmt.Sprintf("Cleanup cancelled — %s, %d item(s) not started", msg.Progress(), msg.Skipped)
+	s.LastSummary = "⚠ " + summary
+	s.AddLog(summary, false)
 }

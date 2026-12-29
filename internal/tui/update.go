@@ -849,7 +849,7 @@ func (s *State) startCleanSelected(items []*model.Item, program Sender) tea.Cmd 
 	return s.EnsureTick() // spinner animation runs on the single tick chain (see onTick)
 }
 
-func cleanOneItem(env workerEnv, it *model.Item, source SourceIdentity, i, total int, program Sender) (freed int64, failed int) {
+func cleanOneItem(env workerEnv, it *model.Item, source SourceIdentity, i, total int, program Sender) (freed int64, failed, removed int) {
 	program.Send(CleanBatchDoneMsg{
 		Generation: env.generation,
 		Results:    nil, Done: i, Total: total, Category: it.Name,
@@ -874,12 +874,13 @@ func cleanOneItem(env workerEnv, it *model.Item, source SourceIdentity, i, total
 
 	for _, r := range results {
 		// A failed item may have removed part of what it listed (stopped
-		// between steps), so its bytes count too.
+		// between steps), so count both bytes and confirmed removals.
 		freed += r.BytesFreed
+		removed += r.RemovedContainers
 		if !r.Success {
 			failed++
 		}
 	}
 	program.Send(CleanBatchDoneMsg{Generation: env.generation, Results: results, Done: i + 1, Total: total, Source: source, Items: []ItemIdentity{itemIdentity(it)}})
-	return freed, failed
+	return freed, failed, removed
 }

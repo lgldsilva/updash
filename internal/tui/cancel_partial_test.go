@@ -22,7 +22,7 @@ func TestInterruptedItemStillCountsBytesAlreadyFreed(t *testing.T) {
 	}
 	t.Cleanup(SetSeams(s))
 
-	freed, failed := cleanOneItem(workerEnv{ctx: context.Background()},
+	freed, failed, _ := cleanOneItem(workerEnv{ctx: context.Background()},
 		&model.Item{Name: "host-logs:x", Category: model.CatHomelabClean},
 		SourceIdentity{}, 0, 1, discardSender{})
 

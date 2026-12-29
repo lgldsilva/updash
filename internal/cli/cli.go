@@ -553,27 +553,12 @@ func runOneClean(ctx context.Context, it *model.Item, opts cleaner.Options) (ok,
 	itemCtx, cancel := context.WithTimeout(ctx, cleaner.ItemTimeout(it))
 	r := cleanOneFn(itemCtx, it, opts)
 	cancel()
+	summary := r.Summary(formatBytesFn)
 	if !r.Success {
-		errMsg := r.Error
-		if errMsg == "" {
-			errMsg = "failed"
-		}
-		if r.RemovedContainers > 0 {
-			errMsg = fmt.Sprintf("%s before failure: %s", removalSummary(r.RemovedContainers), errMsg)
-		}
-		fmt.Printf(msgItemFail, it.Name, errMsg)
+		fmt.Printf(msgItemFail, it.Name, summary)
 		return 0, 1, 0
 	}
-	switch {
-	case r.BytesFreed > 0:
-		fmt.Printf("  ✓ %s (freed %s)\n", it.Name, formatBytesFn(r.BytesFreed))
-	case r.RemovedContainers > 0:
-		fmt.Printf("  ✓ %s (%s)\n", it.Name, removalSummary(r.RemovedContainers))
-	case it.Category == model.CatDockerClean:
-		fmt.Printf("  ✓ %s (completed)\n", it.Name)
-	default:
-		fmt.Printf("  ✓ %s (nothing to remove)\n", it.Name)
-	}
+	fmt.Printf("  ✓ %s (%s)\n", it.Name, summary)
 	return 1, 0, r.BytesFreed
 }
 

@@ -94,10 +94,3 @@ func printKeptNotes(summaries []*model.SourceSummary) {
 		}
 	}
 }
-
-func removalSummary(count int) string {
-	if count == 1 {
-		return "removed 1 container"
-	}
-	return fmt.Sprintf("removed %d containers", count)
-}
