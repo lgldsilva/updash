@@ -435,15 +435,12 @@ func (m *bubbleModel) onCleanBatch(msg tui.CleanBatchDoneMsg) (tea.Model, tea.Cm
 		m.state.AddLog(fmt.Sprintf("⚠ %d cleanup result(s) ignored: ambiguous source/item identity", ambiguous), false)
 	}
 	for _, r := range msg.Results {
+		summary := r.Summary(cleaner.FormatBytes)
 		if !r.Success {
-			m.state.AddLog(fmt.Sprintf("✘ %s: %s", r.Item.Name, truncateErr(r.Error)), false)
+			m.state.AddLog(fmt.Sprintf("✘ %s: %s", r.Item.Name, truncateErr(summary)), false)
 			continue
 		}
-		if r.BytesFreed > 0 {
-			m.state.AddLog(fmt.Sprintf("✓ %s: freed %s", r.Item.Name, cleaner.FormatBytes(r.BytesFreed)), true)
-		} else {
-			m.state.AddLog(fmt.Sprintf("✓ %s: nothing to remove", r.Item.Name), true)
-		}
+		m.state.AddLog(fmt.Sprintf("✓ %s: %s", r.Item.Name, summary), true)
 	}
 	return m, nil
 }
@@ -457,19 +454,23 @@ func (m *bubbleModel) onCleanAllDone(msg tui.CleanAllDoneMsg) (tea.Model, tea.Cm
 		m.state.LogCleanupCancelled(msg)
 		return m.quitIfRequested()
 	}
+	progress := msg.Progress()
 	if msg.Failed > 0 {
-		m.state.LastSummary = fmt.Sprintf("⚠ Cleanup complete — %d item(s) failed, see Logs tab", msg.Failed)
-		m.state.AddLog(fmt.Sprintf("Cleanup complete with %d failure(s)", msg.Failed), false)
+		if progress != "" {
+			progress = ", " + progress
+		}
+		m.state.LastSummary = fmt.Sprintf("⚠ Cleanup complete — %d item(s) failed%s, see Logs tab", msg.Failed, progress)
+		m.state.AddLog(fmt.Sprintf("Cleanup complete with %d failure(s)%s", msg.Failed, progress), false)
 		return m.quitIfRequested()
 	}
-	if msg.BytesFreed > 0 {
-		freed := cleaner.FormatBytes(msg.BytesFreed)
-		m.state.LastSummary = fmt.Sprintf("✓ Cleanup complete — %s freed", freed)
-		m.state.AddLog(fmt.Sprintf("Cleanup complete — %s freed", freed), true)
-	} else {
-		m.state.LastSummary = "✓ Cleanup complete — nothing to remove"
-		m.state.AddLog("Cleanup complete — nothing to remove", true)
+	summary := "Cleanup complete"
+	if progress != "" {
+		summary += " — " + progress
+	} else if !msg.DockerCompleted {
+		summary += " — nothing to remove"
 	}
+	m.state.LastSummary = "✓ " + summary
+	m.state.AddLog(summary, true)
 	return m.quitIfRequested()
 }
 

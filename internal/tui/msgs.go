@@ -64,11 +64,13 @@ type CleanBatchDoneMsg struct {
 
 // CleanAllDoneMsg is sent when all cleanup completes.
 type CleanAllDoneMsg struct {
-	Generation uint64
-	BytesFreed int64
-	Failed     int  // items whose cleanup failed
-	Cancelled  bool // the user cancelled; Skipped items were never started
-	Skipped    int
+	Generation        uint64
+	BytesFreed        int64
+	RemovedContainers int
+	DockerCompleted   bool // zero measured bytes do not prove Docker removed nothing
+	Failed            int  // items whose cleanup failed
+	Cancelled         bool // the user cancelled; Skipped items were never started
+	Skipped           int
 }
 
 // OutputLineMsg carries a line of subprocess output for the Logs tab.
