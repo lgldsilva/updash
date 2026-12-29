@@ -14,7 +14,8 @@ const maxRebootPackages = 5
 
 // RebootReport is the --json form of a pending reboot.
 type RebootReport struct {
-	RequestedBySystem bool          `json:"requested_by_system"`
+	// RequestedBySystem is absent when the host cannot tell.
+	RequestedBySystem *bool         `json:"requested_by_system,omitempty"`
 	Packages          []string      `json:"packages,omitempty"`
 	Nvidia            *NvidiaReport `json:"nvidia,omitempty"`
 }
@@ -26,10 +27,11 @@ type NvidiaReport struct {
 }
 
 // rebootFor reads the reboot status when the run covers system packages: a
-// full run, or --only with the category of a Linux system package manager.
+// full run, or --only with the category of a Linux system package manager. A
+// dry run does not read it.
 // ok is false when the question does not apply to this run.
-func rebootFor(plat model.PlatformInfo, sel scanner.Selection) (st platform.RebootStatus, ok bool) {
-	if plat.OS != "linux" || (sel.Only() != "" && !hasSystemCategory(sel)) {
+func rebootFor(cfg Config, plat model.PlatformInfo, sel scanner.Selection) (st platform.RebootStatus, ok bool) {
+	if cfg.DryRun || plat.OS != "linux" || (sel.Only() != "" && !hasSystemCategory(sel)) {
 		return platform.RebootStatus{}, false
 	}
 	return readRebootStatus(), true
@@ -45,13 +47,17 @@ func hasSystemCategory(sel scanner.Selection) bool {
 	return false
 }
 
-func rebootReport(plat model.PlatformInfo, sel scanner.Selection) *RebootReport {
-	st, ok := rebootFor(plat, sel)
+func rebootReport(cfg Config, plat model.PlatformInfo, sel scanner.Selection) *RebootReport {
+	st, ok := rebootFor(cfg, plat, sel)
 	if !ok || !st.Pending() {
 		return nil
 	}
-	rep := &RebootReport{RequestedBySystem: st.State == platform.RebootRequested, Packages: st.Packages}
-	if st.NvidiaLoaded != "" {
+	rep := &RebootReport{Packages: st.Packages}
+	if st.State != platform.RebootUnknown {
+		requested := st.State == platform.RebootRequested
+		rep.RequestedBySystem = &requested
+	}
+	if st.NvidiaLoaded != "" && !st.Container {
 		rep.Nvidia = &NvidiaReport{Loaded: st.NvidiaLoaded, Installed: st.NvidiaInstalled}
 	}
 	return rep
@@ -62,10 +68,7 @@ func rebootReport(plat model.PlatformInfo, sel scanner.Selection) *RebootReport 
 // Where apt is present but nothing records the requests, it says so, because
 // silence would read as "no reboot needed".
 func printReboot(cfg Config, plat model.PlatformInfo, sel scanner.Selection) {
-	if cfg.DryRun {
-		return
-	}
-	st, ok := rebootFor(plat, sel)
+	st, ok := rebootFor(cfg, plat, sel)
 	if !ok {
 		return
 	}
@@ -80,7 +83,9 @@ func printReboot(cfg Config, plat model.PlatformInfo, sel scanner.Selection) {
 	}
 	if st.NvidiaLoaded != "" {
 		fmt.Printf("\n⚠ NVIDIA driver mismatch: %s loaded, %s installed\n", st.NvidiaLoaded, st.NvidiaInstalled)
-		fmt.Println("  The GPU may stop working until the installed driver is loaded, normally at the next reboot")
+		if !st.Container {
+			fmt.Println("  The GPU may stop working until the installed driver is loaded, normally at the next reboot")
+		}
 	}
 }
 

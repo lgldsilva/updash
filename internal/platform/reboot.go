@@ -32,11 +32,15 @@ type RebootStatus struct {
 	// module and the installed driver are known to be different versions.
 	NvidiaLoaded    string
 	NvidiaInstalled string
+	// Container is set when updash runs in a recognizable container: the
+	// module belongs to the host and the library to the container, so a
+	// difference between them does not call for a reboot.
+	Container bool
 }
 
-// Pending reports whether there is anything to tell the user about.
+// Pending reports whether there is a reason to reboot this host.
 func (s RebootStatus) Pending() bool {
-	return s.State == RebootRequested || s.NvidiaLoaded != ""
+	return s.State == RebootRequested || (s.NvidiaLoaded != "" && !s.Container)
 }
 
 const (
@@ -49,13 +53,16 @@ const (
 )
 
 // rebootWriters are the hooks that create the flag (update-notifier-common,
-// unattended-upgrades, Debian's linux-base). Without any of them a missing
-// flag proves nothing.
+// unattended-upgrades, Debian's linux-base). Without an enabled one,
+// a missing flag proves nothing.
 var rebootWriters = []string{
 	"usr/share/update-notifier/notify-reboot-required",
 	"etc/kernel/postinst.d/unattended-upgrades",
 	"usr/share/kernel/postinst.d/touch-reboot-required",
 }
+
+// containerMarkers are left by Docker, Podman and systemd (nspawn, LXC).
+var containerMarkers = []string{".dockerenv", "run/.containerenv", "run/systemd/container"}
 
 // nvidiaLibDirs hold the 64-bit driver libraries on Debian/Ubuntu, Fedora,
 // openSUSE and Arch.
@@ -84,6 +91,7 @@ func rebootStatus(root fs.FS) RebootStatus {
 		st.Packages = rebootRequesters(root)
 	}
 	st.NvidiaLoaded, st.NvidiaInstalled = nvidiaMismatch(root)
+	st.Container = inContainer(root)
 	return st
 }
 
@@ -96,11 +104,20 @@ func rebootState(root fs.FS) RebootState {
 		return RebootUnknown
 	}
 	for _, hook := range rebootWriters {
-		if _, err := fs.Stat(root, hook); err == nil {
+		if info, err := fs.Stat(root, hook); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
 			return RebootNotRequested
 		}
 	}
 	return RebootUnknown
+}
+
+func inContainer(root fs.FS) bool {
+	for _, marker := range containerMarkers {
+		if _, err := fs.Stat(root, marker); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // rebootRequesters lists each package once, in the order they asked. Lines

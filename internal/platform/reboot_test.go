@@ -3,6 +3,7 @@ package platform
 import (
 	"io/fs"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -16,9 +17,17 @@ const (
 func fakeRoot(files map[string]string) fstest.MapFS {
 	root := fstest.MapFS{}
 	for name, content := range files {
-		root[name] = &fstest.MapFile{Data: []byte(content), Mode: 0o644}
+		mode := fs.FileMode(0o644)
+		if slices.Contains(rebootWriters, name) {
+			mode = 0o755
+		}
+		root[name] = &fstest.MapFile{Data: []byte(content), Mode: mode}
 	}
 	return root
+}
+
+func disabledHook(mode fs.FileMode) fs.FS {
+	return fstest.MapFS{testHook: &fstest.MapFile{Mode: mode}}
 }
 
 // deniedFS fails every access to one path the way a protected file does.
@@ -48,6 +57,8 @@ func TestRebootStatus_state(t *testing.T) {
 		{"no flag, unattended-upgrades installed", fakeRoot(map[string]string{rebootWriters[1]: ""}), RebootNotRequested, false},
 		{"no flag, linux-base hook installed", fakeRoot(map[string]string{rebootWriters[2]: ""}), RebootNotRequested, false},
 		{"no flag and nothing that writes it", fakeRoot(nil), RebootUnknown, false},
+		{"no flag, hook not executable", disabledHook(0o644), RebootUnknown, false},
+		{"no flag, hook is a directory", disabledHook(fs.ModeDir | 0o755), RebootUnknown, false},
 		{"flag unreadable", deniedFS{fakeRoot(flagged), rebootFlag}, RebootUnknown, false},
 		{"stale package list without the flag", fakeRoot(map[string]string{testHook: "", rebootPackages: "libc6\n"}), RebootNotRequested, false},
 	}
@@ -132,5 +143,16 @@ func TestRebootStatus_nvidia(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestRebootStatus_nvidiaInContainer(t *testing.T) {
+	for _, marker := range []string{".dockerenv", "run/.containerenv", "run/systemd/container"} {
+		got := rebootStatus(fakeRoot(map[string]string{
+			marker: "", nvidiaLoadedFile: "580.178.04", testLibDir + nvidiaLibrary + "580.196.11": "",
+		}))
+		if !got.Container || got.NvidiaLoaded == "" || got.Pending() {
+			t.Errorf("%s: got %+v, want the versions without a pending reboot", marker, got)
+		}
 	}
 }

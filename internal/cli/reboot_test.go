@@ -49,6 +49,8 @@ func checkOutput(t *testing.T, cfg Config) (string, error) {
 }
 
 func TestRunCheck_rebootNotice(t *testing.T) {
+	boxed := rebootNvidi
+	boxed.Container = true
 	many := platform.RebootStatus{State: platform.RebootRequested, Packages: []string{"a", "b", "c", "d", "e", "f", "g"}}
 	both := rebootNvidi
 	both.State = platform.RebootRequested
@@ -63,6 +65,7 @@ func TestRunCheck_rebootNotice(t *testing.T) {
 		{"requested, names unknown", platform.RebootStatus{State: platform.RebootRequested}, Config{}, []string{"Reboot pending"}, []string{"Packages:"}},
 		{"long list is cut", many, Config{}, []string{"Packages: a, b, c, d, e (+2 more)"}, nil},
 		{"nvidia only", rebootNvidi, Config{}, []string{nvidiaLine}, []string{"Reboot pending"}},
+		{"nvidia in a container", boxed, Config{}, []string{nvidiaLine}, []string{"eboot", "may stop working"}},
 		{"both", both, Config{}, []string{"Reboot pending", nvidiaLine}, nil},
 		{"none", platform.RebootStatus{State: platform.RebootNotRequested}, Config{Verbose: true}, nil, []string{"Reboot", "NVIDIA"}},
 		{"unknown is said", platform.RebootStatus{}, Config{Verbose: true}, []string{unknownLine}, []string{"pending:"}},
@@ -96,21 +99,51 @@ func assertNotice(t *testing.T, out string, want, absent []string) {
 	}
 }
 
-func TestRunCheck_rebootNoticeOnlyWhereItApplies(t *testing.T) {
-	for name, plat := range map[string]model.PlatformInfo{
-		"linux without apt": {OS: "linux", Distro: "arch", HasPacman: true},
-		"macOS":             {OS: "darwin", HasBrew: true},
-	} {
-		rebootHost(t, platform.RebootStatus{})
-		detectPlatform = func() model.PlatformInfo { return plat }
-		out, err := checkOutput(t, Config{Verbose: true})
-		if err != nil || strings.Contains(out, "Reboot") {
-			t.Errorf("%s: err=%v, a host without the information must stay silent:\n%s", name, err, out)
-		}
+func TestRunCheck_rebootUnknownWithoutApt(t *testing.T) {
+	rebootHost(t, platform.RebootStatus{})
+	detectPlatform = func() model.PlatformInfo { return model.PlatformInfo{OS: "linux", Distro: "arch", HasPacman: true} }
+	out, err := checkOutput(t, Config{Verbose: true})
+	if err != nil || strings.Contains(out, "Reboot") {
+		t.Errorf("err=%v, a host without the information must stay silent:\n%s", err, out)
+	}
+}
+
+func TestRunCheck_rebootNotRead(t *testing.T) {
+	linux := model.PlatformInfo{OS: "linux", HasApt: true}
+	tests := []struct {
+		name string
+		plat model.PlatformInfo
+		cfg  Config
+	}{
+		{"macOS", model.PlatformInfo{OS: "darwin", HasApt: true}, Config{Verbose: true}},
+		{"macOS JSON", model.PlatformInfo{OS: "darwin", HasApt: true}, Config{JSON: true}},
+		{"Windows", model.PlatformInfo{OS: "windows", HasApt: true}, Config{Verbose: true}},
+		{"Windows JSON", model.PlatformInfo{OS: "windows", HasApt: true}, Config{JSON: true}},
+		{"dry-run", linux, Config{DryRun: true}},
+		{"dry-run JSON", linux, Config{DryRun: true, JSON: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rebootHost(t, rebootAsked)
+			detectPlatform = func() model.PlatformInfo { return tt.plat }
+			readRebootStatus = func() platform.RebootStatus {
+				t.Error("the reboot status must not be read")
+				return rebootAsked
+			}
+			out, err := checkOutput(t, tt.cfg)
+			if err != nil || strings.Contains(out, "eboot") {
+				t.Errorf("err=%v, unexpected notice:\n%s", err, out)
+			}
+		})
 	}
 }
 
 func TestRunCheckJSON_rebootPending(t *testing.T) {
+	unknownNvidia, boxed := rebootNvidi, rebootNvidi
+	unknownNvidia.State = platform.RebootUnknown
+	boxed.Container = true
+	boxedAsked := boxed
+	boxedAsked.State = platform.RebootRequested
 	tests := []struct {
 		name, only string
 		st         platform.RebootStatus
@@ -118,6 +151,9 @@ func TestRunCheckJSON_rebootPending(t *testing.T) {
 	}{
 		{"requested", "", rebootAsked, `{"requested_by_system":true,"packages":["linux-base","libc6"]}`},
 		{"nvidia", "", rebootNvidi, `{"requested_by_system":false,"nvidia":{"loaded":"580.178.04","installed":"580.196.11"}}`},
+		{"nvidia, request unknown", "", unknownNvidia, `{"nvidia":{"loaded":"580.178.04","installed":"580.196.11"}}`},
+		{"nvidia in a container", "", boxed, ""},
+		{"nvidia in a container, reboot requested", "", boxedAsked, `{"requested_by_system":true}`},
 		{"none", "", platform.RebootStatus{State: platform.RebootNotRequested}, ""},
 		{"unknown", "", platform.RebootStatus{}, ""},
 		{"out of scope", "npm", rebootAsked, ""},

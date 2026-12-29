@@ -256,14 +256,18 @@ updash only informs: it never restarts the machine, and the exit code does not
 change. The request may be older than the current run. It reads files only:
 
 - `/run/reboot-required` and `/run/reboot-required.pkgs` (Debian, Ubuntu and
-  derivatives). The text shows at most 5 packages; the JSON lists all of them.
+  derivatives). The text shows at most 5 packages. The JSON lists every package
+  in the first 64 KiB of the file; anything beyond that is ignored.
 - The version of the loaded NVIDIA module against the installed driver library.
-  Nothing is said when more than one installed version is found.
+  Nothing is said when more than one installed version is found. In a
+  recognizable container (Docker, Podman, systemd-nspawn, LXC) the text only says
+  that the versions differ, and the JSON leaves it out: the module belongs to the
+  host, so a reboot may not be the answer.
 
 | What you see | Meaning |
 |--------------|---------|
 | `⚠ Reboot pending` | The system asked for a reboot |
-| `ℹ Reboot status unknown` | A system with apt where nothing records these requests (or they cannot be read). Hidden by `--quiet` |
+| `ℹ Reboot status unknown` | A system with apt where no enabled hook records these requests (or they cannot be read). Hidden by `--quiet` |
 | No line, with apt | No reboot was requested |
 | No line, without apt | updash has no source for this there |
 
@@ -271,7 +275,8 @@ With `--only`, the notice appears only for `apt`, `dnf`, `zypper`, `pacman` and
 `apk`. It is not shown with `--dry-run`, in `--clean` or in the TUI.
 
 In `--check --json`, `reboot_pending` exists only when something is pending, so
-its absence does not prove that no reboot is needed:
+its absence does not prove that no reboot is needed. Inside it,
+`requested_by_system` is missing when the system cannot tell:
 
 ```sh
 updash --check --json | jq '.reboot_pending // empty'

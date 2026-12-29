@@ -186,7 +186,7 @@ func RunCheck(ctx context.Context, cfg Config) error {
 	if cfg.JSON {
 		rep := BuildCheckReport(updates, cleanup)
 		rep.Platform = platformLabel(detectPlatform())
-		rep.RebootPending = rebootReport(plat, sel)
+		rep.RebootPending = rebootReport(cfg, plat, sel)
 		if elapsed > 0 {
 			rep.ElapsedMS = elapsed.Milliseconds()
 		}
