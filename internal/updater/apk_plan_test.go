@@ -24,7 +24,7 @@ func TestPlanUpdateCommands_ApkElevatesOnlyWhenNotRoot(t *testing.T) {
 			t.Cleanup(func() { geteuid = prev })
 			geteuid = func() int { return tc.euid }
 
-			plans, err := planUpdateCommands(context.Background(), model.CatApk, []*model.Item{{Name: "apk-tools"}})
+			plans, err := planUpdateCommands(context.Background(), model.CatApk, []*model.Item{{Name: "apk-tools"}}, holdSet{})
 			if err != nil || len(plans) != 1 {
 				t.Fatalf("plans=%v err=%v", plans, err)
 			}
@@ -42,7 +42,7 @@ func TestPlanUpdateCommands_RootNeverPlansSudo(t *testing.T) {
 	t.Cleanup(func() { geteuid = prev })
 	geteuid = func() int { return 0 }
 	for _, cat := range []model.Category{model.CatApt, model.CatDnf, model.CatZypper, model.CatPacman, model.CatSnap, model.CatApk} {
-		plans, err := planUpdateCommands(context.Background(), cat, []*model.Item{{Name: "pkg"}})
+		plans, err := planUpdateCommands(context.Background(), cat, []*model.Item{{Name: "pkg"}}, holdSet{})
 		if err != nil || len(plans) == 0 {
 			t.Fatalf("%s: plans=%v err=%v", cat, plans, err)
 		}

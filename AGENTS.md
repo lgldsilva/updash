@@ -43,6 +43,7 @@ cleaner/             → cleanOne + policy.go (age paths, truncate, disk pressur
 cli/                 → headless + JSON report (gate package ≥90% coverage); scope_phase.go resolves --only per scope
 tui/                 → Bubble Tea async scan/update/clean; seams.go (injectable side effects), cancel.go
 cmd/updash/          → entry point (main.go modes, quit.go cleanup-aware quit)
+config/hold.go       → UPDASH_HOLD parsing; scanner/hold.go marks StatusHeld (once, in ScanSource); updater/hold_plan.go + hold_guard*.go keep held packages out of category-wide commands and dependencies
 config/env.go        → UPDASH_* retention (wired in cleaner + scanners); optin.go → destructive opt-in switches (off by default)
 upgrade/             → release self-update on startup
 model/types.go       → Item, Category, Status, PlatformInfo

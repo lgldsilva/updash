@@ -170,6 +170,9 @@ const (
 
 // RunCheck scans and prints results.
 func RunCheck(ctx context.Context, cfg Config) error {
+	if err := validateHold(); err != nil {
+		return err
+	}
 	plat := detectPlatform()
 	sel, err := resolvePhase(plat, scanner.ScopeCheck, cfg.Only)
 	if err != nil {
@@ -213,6 +216,9 @@ func RunCheck(ctx context.Context, cfg Config) error {
 
 // RunUpdate updates outdated packages.
 func RunUpdate(ctx context.Context, cfg Config) (int, int, error) {
+	if err := validateHold(); err != nil {
+		return 0, 0, err
+	}
 	plat := detectPlatform()
 	sel, err := resolvePhase(plat, scanner.ScopeUpdate, cfg.Only)
 	if err != nil {
@@ -229,6 +235,8 @@ func runUpdateFromScan(ctx context.Context, pass updatePass, updates []*model.So
 	skippedCount := printSkippedSources("update", skippedSums)
 	updates = conclusive
 
+	held := collectHeld(updates, cfg.Only)
+	printHeldItems(held)
 	items := collectUpdateTargets(updates, cfg.Only)
 	if len(items) == 0 {
 		return emptyUpdateOutcome(updates, skippedCount)
@@ -242,7 +250,7 @@ func runUpdateFromScan(ctx context.Context, pass updatePass, updates []*model.So
 	if len(manualOnly) > 0 {
 		fmt.Printf("ℹ %d item(s) require manual update — skipping\n", len(manualOnly))
 	}
-	prepared, err := prepareBatches(ctx, updatable)
+	prepared, err := prepareBatches(ctx, updatable, held)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -275,6 +283,8 @@ func emptyUpdateOutcome(updates []*model.SourceSummary, skipped int) (int, int, 
 	}
 	if hasInformational(updates) {
 		fmt.Println("ℹ No update selected; installed inventory was not affirmatively verified")
+	} else if len(collectHeld(updates, "")) > 0 {
+		fmt.Println("✓ Nothing else to update")
 	} else {
 		fmt.Println("✓ Nothing to update")
 	}
@@ -318,10 +328,12 @@ func withSkipped(err error, skipped int) error {
 	return &ExitError{Code: 2, Failed: true, Err: fmt.Errorf("%w; %d problem(s) skipped: scan contains errors or unverified sources", err, skipped)}
 }
 
-func prepareBatches(ctx context.Context, items []*model.Item) (map[model.Category]*updater.PreparedUpdateBatch, error) {
+func prepareBatches(ctx context.Context, items, held []*model.Item) (map[model.Category]*updater.PreparedUpdateBatch, error) {
 	batches := make(map[model.Category]*updater.PreparedUpdateBatch)
+	heldByCategory := groupByCategory(held)
 	for cat, group := range groupByCategory(items) {
-		batch, err := prepareUpdateBatch(ctx, cat, group)
+		// Held items ride along only to tell the planner what to protect.
+		batch, err := prepareUpdateBatch(ctx, cat, appendItems(group, heldByCategory[cat]))
 		if err != nil {
 			return nil, fmt.Errorf("plan update commands for %s: %w", cat, err)
 		}
@@ -458,6 +470,9 @@ func openInfoItem(item *model.Item) bool {
 // RunAll updates then cleans. Each phase scans only its own sources, and
 // --only is validated once for both phases.
 func RunAll(ctx context.Context, cfg Config) error {
+	if err := validateHold(); err != nil {
+		return err
+	}
 	plat := detectPlatform()
 	updSel, cleanSel, err := resolveAllPhases(plat, cfg.Only)
 	if err != nil {
@@ -475,7 +490,8 @@ func RunAll(ctx context.Context, cfg Config) error {
 		return err
 	}
 	if uok == 0 && cok == 0 {
-		printNothingDone(hasInformational(updates, cleanup), cOmitted)
+		// Held packages, and updates the run left behind, were listed above.
+		printNothingDone(hasInformational(updates, cleanup), cOmitted+pendingUpdates(updates))
 	}
 	return nil
 }
@@ -505,8 +521,8 @@ func runAllOutcome(ufail, cfail int, partial bool) error {
 }
 
 // printNothingDone closes a --all run that changed nothing. Items omitted for
-// sudo were not cleaned, so "up to date and clean" would be false: their count
-// was already printed and nothing more is claimed.
+// sudo, held by the user or left behind were not handled, so "up to date and clean" would
+// be false: their count was already printed and nothing more is claimed.
 func printNothingDone(informational bool, omitted int) {
 	if informational {
 		fmt.Println("ℹ No action selected; installed inventory was not affirmatively verified")

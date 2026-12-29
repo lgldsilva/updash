@@ -105,6 +105,8 @@ func (s *State) updateRows() []row {
 		empty = ItemErrorStyle.Render("⚠ No outdated packages — source state is inconclusive (see Logs tab)")
 	case s.TotalOutdated() == 0 && updateNonAffirmative > 0:
 		empty = VerCurrentStyle.Render("ⓘ No outdated packages — source state is informational, not verified")
+	case s.TotalOutdated() == 0 && s.TotalHeld() > 0 && !s.Scanning:
+		empty = VerCurrentStyle.Render(fmt.Sprintf("ⓘ Nothing to update — %d held", s.TotalHeld()))
 	case s.TotalOutdated() == 0 && updateNonAffirmative == 0 && !s.Scanning:
 		empty = ItemOKStyle.Render("✓ All packages are up to date")
 	}

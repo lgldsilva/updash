@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/lgldsilva/updash/internal/model"
@@ -69,6 +70,38 @@ func (s *AptSource) Scan(ctx context.Context, plat model.PlatformInfo) ([]*model
 			Name: binApt, Category: model.CatApt, Status: model.StatusOK, CurrentVer: statusUpToDate,
 		})
 	}
+	markAptHolds(ctx, items)
 
 	return items, nil
+}
+
+// markAptHolds holds the packages the user already froze with `apt-mark hold`.
+// `apt list --upgradable` still lists them, and naming a single one makes
+// apt-get refuse the whole `install -y` batch. When the holds cannot be read
+// the rows stay outdated: apt-get itself still refuses to change them.
+func markAptHolds(ctx context.Context, items []*model.Item) {
+	if !hasStatus(items, model.StatusOutdated) {
+		return
+	}
+	out, err := execCommand(ctx, "apt-mark", "showhold")
+	if err != nil {
+		return
+	}
+	held := ParseAptHolds(string(out))
+	for _, it := range items {
+		if it.Status == model.StatusOutdated && slices.Contains(held, it.Name) {
+			markHeld(it, "apt-mark hold")
+		}
+	}
+}
+
+// ParseAptHolds returns the package names of `apt-mark showhold`. A foreign
+// architecture is printed as "name:arch"; multi-arch siblings move in
+// lockstep, so a hold on one holds the name.
+func ParseAptHolds(output string) []string {
+	held := strings.Fields(output)
+	for i, id := range held {
+		held[i], _, _ = strings.Cut(id, ":")
+	}
+	return held
 }

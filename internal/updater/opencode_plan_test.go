@@ -81,7 +81,7 @@ func TestPlanUpdateCommands_OpenCodeMatchesExecution(t *testing.T) {
 		NpmPrefix:    "/usr",
 	})
 	item := &model.Item{Name: agentOpenCode, Category: model.CatAgent}
-	plans, err := planUpdateCommands(context.Background(), model.CatAgent, []*model.Item{item})
+	plans, err := planUpdateCommands(context.Background(), model.CatAgent, []*model.Item{item}, holdSet{})
 	if err != nil || len(plans) != 1 {
 		t.Fatalf("plans = %v, err = %v", plans, err)
 	}

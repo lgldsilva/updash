@@ -68,6 +68,7 @@ func runModeDispatch(ctx context.Context, mode string, cfg cli.Config, startupRe
 		fmt.Println("updash", upgrade.FormatBuild(version))
 	case "env-defaults":
 		fmt.Print(config.EnvDefaults())
+		return exitOnInvalidHold()
 	case "upgrade":
 		return exitUpgrade(ctx, false)
 	case "check-upgrade":
@@ -75,6 +76,9 @@ func runModeDispatch(ctx context.Context, mode string, cfg cli.Config, startupRe
 	case modeUpdateSelf:
 		updateSelf()
 	default: // tui
+		if code := exitOnInvalidHold(); code != 0 {
+			return code
+		}
 		runTUI(startupRes)
 	}
 	return 0
@@ -85,6 +89,16 @@ func exitOnErr(err error) int {
 		// --strict/--json failures used to exit 1 with no message at all.
 		fmt.Fprintf(os.Stderr, "✘ %v\n", err)
 		return cli.ExitCode(err)
+	}
+	return 0
+}
+
+// exitOnInvalidHold rejects a malformed UPDASH_HOLD the way an invalid
+// argument is rejected. The headless commands check it themselves.
+func exitOnInvalidHold() int {
+	if _, err := config.Hold(); err != nil {
+		fmt.Fprintf(os.Stderr, "✘ %v\n", err)
+		return 2
 	}
 	return 0
 }
@@ -562,6 +576,9 @@ Docker cleanup age defaults to 336h (14d). Override with UPDASH_DOCKER_IMAGE_MAX
 UPDASH_DOCKER_BUILDER_MAX_AGE, UPDASH_DOCKER_CONTAINER_MAX_AGE (e.g. 168h for 7d).
 Builder prune: UPDASH_DOCKER_BUILDER_MODE=age|all (CI/homelab: use all — age often
 reclaims 0B on active build caches). See README for the update-check variables.
+Hold packages: UPDASH_HOLD='apt:nvidia-*,docker-ce' keeps matching packages out of every
+update ([category:]glob, comma-separated); they stay listed as held. Packages held with
+apt-mark hold or snap refresh --hold are respected without configuration.
 Update checks: UPDASH_AUR_RPC, UPDASH_AUR_UPSTREAM, UPDASH_GITHUB_BASE (AUR freshness probes).
 UPDASH_SHADOW_AUDIT=1 adds an opt-in audit of unmanaged PATH entries shadowing
 pacman-owned binaries (informational rows only; nothing is executed).

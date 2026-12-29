@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/lgldsilva/updash/internal/model"
@@ -59,6 +60,41 @@ func (s *SnapSource) Scan(ctx context.Context, plat model.PlatformInfo) ([]*mode
 			Name: binSnap, Category: model.CatSnap, Status: model.StatusOK, CurrentVer: statusUpToDate,
 		})
 	}
+	markSnapHolds(ctx, items)
 
 	return items, nil
+}
+
+// markSnapHolds holds the snaps frozen with `snap refresh --hold`. A plain
+// `snap refresh` skips them, but naming one overrides its hold, so the
+// scanner has to know about them before any command names snaps.
+func markSnapHolds(ctx context.Context, items []*model.Item) {
+	if !hasStatus(items, model.StatusOutdated) {
+		return
+	}
+	out, err := execCommand(ctx, binSnap, cmdList)
+	if err != nil {
+		return
+	}
+	held := ParseSnapHeld(string(out))
+	for _, it := range items {
+		if it.Status == model.StatusOutdated && held[it.Name] {
+			markHeld(it, "snap refresh --hold")
+		}
+	}
+}
+
+// ParseSnapHeld reads the Notes column (the last one) of `snap list`.
+func ParseSnapHeld(output string) map[string]bool {
+	held := make(map[string]bool)
+	for _, line := range strings.Split(output, scannerNL) {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		if slices.Contains(strings.Split(fields[len(fields)-1], ","), "held") {
+			held[fields[0]] = true
+		}
+	}
+	return held
 }

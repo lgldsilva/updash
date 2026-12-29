@@ -17,6 +17,8 @@ var (
 	sudoCommand    = elevate.Sudo
 	// brewOutdatedSet re-reads `brew outdated` after an upgrade.
 	brewOutdatedSet = scanner.BrewOutdatedSet
+	// sudoReady fails when the next sudo call would ask for a password.
+	sudoReady = elevate.EnsureSudoReady
 	// rpmToolName picks dnf/dnf5/yum from PATH.
 	rpmToolName = scanner.RpmToolName
 )

@@ -21,6 +21,7 @@ import (
 const fakeExecEnv = "UPDASH_UPDATER_FAKE_EXEC"
 
 func TestMain(m *testing.M) {
+	_ = os.Unsetenv("UPDASH_HOLD") // the host may hold packages; tests set their own
 	if os.Getenv(fakeExecEnv) == "1" {
 		fmt.Fprintf(os.Stderr, "unmocked command in updater tests: %s\n", strings.Join(os.Args[1:], " "))
 		os.Exit(127)
@@ -33,6 +34,7 @@ func TestMain(m *testing.M) {
 		return "", &exec.Error{Name: file, Err: exec.ErrNotFound}
 	}
 	geteuid = func() int { return 1000 }
+	sudoReady = func(context.Context) error { return nil }
 	rpmToolName = func() string { return "dnf" }
 	// The real helper probes `sudo -n true` on the host; elevate's own tests
 	// cover it (TestAttachSubprocessSudo_*).

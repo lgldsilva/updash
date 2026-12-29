@@ -248,6 +248,9 @@ func (s *State) detailContentLines() []string {
 	if it.KeepPolicy != "" {
 		rows = append(rows, struct{ label, value string }{"Policy", it.KeepPolicy})
 	}
+	if it.HoldReason != "" {
+		rows = append(rows, struct{ label, value string }{"Held by", it.HoldReason})
+	}
 	if it.PackageID != "" {
 		rows = append(rows, struct{ label, value string }{"Package ID", it.PackageID})
 	}

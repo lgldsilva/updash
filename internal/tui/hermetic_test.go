@@ -11,6 +11,7 @@ import (
 // TestMain makes every side effect unmocked: a test that reaches a cleaner,
 // scanner, updater or sudo call panics instead of touching the host.
 func TestMain(m *testing.M) {
+	_ = os.Unsetenv("UPDASH_HOLD") // the host may hold packages; tests set their own
 	seams = UnmockedSeams()
 	os.Exit(m.Run())
 }

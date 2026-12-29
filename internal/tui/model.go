@@ -137,7 +137,7 @@ func NewWithVersion(version, latest string) *State {
 // isUpdateNavigable reports items shown and selectable on the Updates tab.
 func isUpdateNavigable(status model.Status) bool {
 	switch status {
-	case model.StatusOutdated, model.StatusUpdating, model.StatusError, model.StatusDone, model.StatusInfo, model.StatusUnverified:
+	case model.StatusOutdated, model.StatusUpdating, model.StatusError, model.StatusDone, model.StatusInfo, model.StatusUnverified, model.StatusHeld:
 		return true
 	default:
 		return false
@@ -373,6 +373,15 @@ func scanProblemLine(sum *model.SourceSummary, it *model.Item) (string, bool) {
 		detail = "scan failed"
 	}
 	return fmt.Sprintf("%s %s %s — %s: %s", prefix, sum.Icon, sum.Label, it.Name, detail), true
+}
+
+// TotalHeld counts updates the user keeps back.
+func (s *State) TotalHeld() int {
+	count := 0
+	for _, summary := range s.Summaries {
+		count += countStatus(summary.Items, model.StatusHeld)
+	}
+	return count
 }
 
 // TotalCleanable returns total cleanable items from live item statuses

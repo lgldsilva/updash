@@ -44,6 +44,17 @@ const (
 	CatHomelabClean    Category = "homelab-clean" // logs, dev caches, AI outputs, disk pressure
 )
 
+// UpdateCategories lists the categories that can hold an update target. It
+// does not depend on the host, so one configuration works on every machine.
+func UpdateCategories() []Category {
+	return []Category{
+		CatBrew, CatMAS, CatApt, CatDnf, CatZypper, CatApk, CatPacman, CatFlatpak, CatSnap,
+		CatWinget, CatChoco, CatScoop,
+		CatNpm, CatPnpm, CatBun, CatPipx, CatGo, CatRustup, CatCargo,
+		CatAI, CatAgent, CatGHExt, CatOpenCodePlugins,
+	}
+}
+
 // Status represents the current state of an item.
 type Status int
 
@@ -59,6 +70,7 @@ const (
 	StatusCleaned                      // cleaned successfully
 	StatusInfo                         // informative result; no affirmative update check
 	StatusUnverified                   // source could not establish a trustworthy state
+	StatusHeld                         // update available, but the user keeps this item back
 )
 
 func (s Status) String() string {
@@ -85,6 +97,8 @@ func (s Status) String() string {
 		return "info"
 	case StatusUnverified:
 		return "unverified"
+	case StatusHeld:
+		return "held"
 	default:
 		return "unknown"
 	}
@@ -100,6 +114,7 @@ type Item struct {
 	AvailableVer string   // version available ("" if up to date)
 	Status       Status
 	Error        string // why the check failed (short, single line; "" if none)
+	HoldReason   string // what keeps a StatusHeld item back ("apt-mark hold", "UPDASH_HOLD apt:nvidia-*")
 	Selected     bool   // marked by user for action
 	Log          string // output from update/clean operation
 
@@ -116,6 +131,7 @@ type Item struct {
 	Paths []string
 	// Details lists the package or container names a removal will act on
 	// (apt/pacman packages, Docker container IDs), shown before confirmation.
+	// On the "Gh Extensions" update row it names the installed extensions.
 	Details []string
 	// Preserved explains what the scan deliberately kept, with the reason.
 	Preserved []Preserved
@@ -138,6 +154,7 @@ type SourceSummary struct {
 	ErrorCount  int
 	Unverified  int
 	Info        int
+	Held        int
 	Reclaimable string // total reclaimable for cleanup items
 	Icon        string // emoji/icon for the category
 }

@@ -80,6 +80,9 @@ func ScanSource(ctx context.Context, src Source, plat model.PlatformInfo) *model
 
 	select {
 	case r := <-ch:
+		if err := applyHolds(src.Category(), r.items); err != nil {
+			return buildSummary(src, []*model.Item{errItem(src.Label(), src.Category(), err)}, err)
+		}
 		return buildSummary(src, r.items, r.err)
 	case <-scanCtx.Done():
 		// Cancel the context and wait a short grace period so the worker
@@ -128,6 +131,8 @@ func buildSummary(src Source, items []*model.Item, err error) *model.SourceSumma
 			summary.Unverified++
 		case model.StatusInfo:
 			summary.Info++
+		case model.StatusHeld:
+			summary.Held++
 		}
 		if it.Reclaimable != "" && it.Reclaimable != "0 versions" {
 			if summary.Reclaimable != "" {

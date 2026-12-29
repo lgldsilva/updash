@@ -302,6 +302,8 @@ func (s *State) LogUpdateResults(results []*updater.Result) {
 		switch {
 		case r.Success:
 			s.AddLog(fmt.Sprintf("✓ %s: updated", r.Item.Name), true)
+		case updater.IsHoldBlocked(r):
+			s.AddLog(fmt.Sprintf("%s — %s", r.Item.Name, truncatePlain(r.Error, 120)), false)
 		case IsManualOnlyItem(r.Item):
 			s.AddLog(fmt.Sprintf("⊘ %s: manual only — %s", r.Item.Name, updater.SuggestCommand(r.Item)), false)
 		default:
@@ -317,7 +319,7 @@ func countResults(results []*updater.Result) (ok, fail int) {
 		switch {
 		case r.Success:
 			ok++
-		case IsManualOnlyItem(r.Item):
+		case IsManualOnlyItem(r.Item), updater.IsHoldBlocked(r):
 			// skipped, not failed
 		default:
 			fail++
@@ -448,6 +450,9 @@ func (s *State) runUpdateSelected() {
 
 // runUpdateAll prepares all outdated items for async update and shows confirm.
 func (s *State) runUpdateAll() {
+	if held := s.TotalHeld(); held > 0 {
+		s.AddLog(fmt.Sprintf("ⓘ %d held item(s) not updated", held), true)
+	}
 	outdated := s.collectOutdatedItems(false)
 	if len(outdated) == 0 {
 		s.AddLog("Nothing to update", false)
@@ -644,13 +649,31 @@ func prepareUpdateGroups(ctx context.Context, summaries []*model.SourceSummary, 
 	raw := groupOutdatedByCategory(summaries, copyItems(items))
 	groups := make([]*preparedUpdateGroup, 0, len(raw))
 	for _, group := range raw {
-		batch, err := seams.PrepareUpdateBatch(ctx, group.category, group.items)
+		// Held items ride along only to tell the planner what to protect.
+		planned := append(group.items, heldItems(summaries, group.source, group.category)...)
+		batch, err := seams.PrepareUpdateBatch(ctx, group.category, planned)
 		if err != nil {
 			return nil, err
 		}
 		groups = append(groups, &preparedUpdateGroup{category: group.category, source: group.source, batch: batch})
 	}
 	return groups, nil
+}
+
+// heldItems returns copies of the held rows of one source and category.
+func heldItems(summaries []*model.SourceSummary, source SourceIdentity, cat model.Category) []*model.Item {
+	var held []*model.Item
+	for _, summary := range summaries {
+		if summary.Category != source.Category || summary.Label != source.Label {
+			continue
+		}
+		for _, it := range summary.Items {
+			if it != nil && it.Status == model.StatusHeld && it.Category == cat {
+				held = append(held, it)
+			}
+		}
+	}
+	return copyItems(held)
 }
 
 func resolveSource(summaries []*model.SourceSummary, item *model.Item) (SourceIdentity, bool) {

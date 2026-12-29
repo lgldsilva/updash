@@ -24,6 +24,8 @@ type verifyStats struct {
 // published between the apt scan and the plan's `apt-get update`.
 type remainingGroups struct {
 	needPass, manual, failed, other, unattempted []*model.Item
+	// holdBlocked was left alone because updating it would change a held package.
+	holdBlocked []*model.Item
 }
 
 // PrintCheck renders scan results; returns outdated and cleanable counts.
@@ -41,7 +43,8 @@ func printCheckEnhanced(updates, cleanup []*model.SourceSummary) (outdated, clea
 		cleanable += printCleanupSummary(s)
 	}
 
-	printCheckFooterWithTruth(outdated, cleanable, needsSudo, manualOnly, hasNonAffirmative(updates, cleanup))
+	held := countStatus(model.StatusHeld, updates)
+	printCheckFooterWithTruth(checkTotals{outdated, cleanable, needsSudo, manualOnly, held}, hasNonAffirmative(updates, cleanup))
 	return outdated, cleanable, needsSudo, manualOnly
 }
 
@@ -83,6 +86,7 @@ func printUpdateSummary(s *model.SourceSummary) (outdated, needsSudo, manualOnly
 	}
 	if s.Outdated == 0 {
 		printSourceTruth(s)
+		printHeldRows(s)
 		return 0, 0, 0
 	}
 	fmt.Printf("  %s %s: %d outdated\n", s.Icon, s.Label, s.Outdated)
@@ -98,6 +102,7 @@ func printUpdateSummary(s *model.SourceSummary) (outdated, needsSudo, manualOnly
 	// outdated items are present. Use the item name so a legacy prefix is
 	// distinguishable from the source label.
 	printProbeItems(s)
+	printHeldRows(s)
 	// Shadowed legacy-prefix copies ride along as inventory notes: they are
 	// never update targets, but the drift they represent is worth seeing.
 	for _, it := range s.Items {
@@ -164,6 +169,8 @@ func printAgentSummary(s *model.SourceSummary) (outdated, needsSudo, manualOnly 
 			printOutdatedLine(it)
 			outdated++
 			countScanHints(it, &needsSudo, &manualOnly)
+		} else if it.Status == model.StatusHeld {
+			printHeldLine(it)
 		} else if it.CurrentVer != "" {
 			switch it.Status {
 			case model.StatusOK:
@@ -199,24 +206,33 @@ func printCleanupSummary(s *model.SourceSummary) int {
 	return count
 }
 
-func printCheckFooterWithTruth(outdated, cleanable, needsSudo, manualOnly int, nonAffirmative bool) {
-	if outdated == 0 && cleanable == 0 {
+// checkTotals are the counters of the --check footer.
+type checkTotals struct{ outdated, cleanable, needsSudo, manualOnly, held int }
+
+func printCheckFooterWithTruth(n checkTotals, nonAffirmative bool) {
+	if n.outdated == 0 && n.cleanable == 0 {
 		if nonAffirmative {
 			fmt.Println("\n⚠ No pending updates found, but some sources were not affirmatively verified.")
-		} else {
+		}
+		if n.held > 0 {
+			fmt.Printf("\n⏸ Nothing to update — %d held\n", n.held)
+		} else if !nonAffirmative {
 			fmt.Println("\n✓ Everything is up to date!")
 		}
 		return
 	}
-	fmt.Printf("\n%d outdated", outdated)
-	if needsSudo > 0 {
-		fmt.Printf(" · %d need sudo", needsSudo)
+	fmt.Printf("\n%d outdated", n.outdated)
+	if n.needsSudo > 0 {
+		fmt.Printf(" · %d need sudo", n.needsSudo)
 	}
-	if manualOnly > 0 {
-		fmt.Printf(" · %d manual-only", manualOnly)
+	if n.manualOnly > 0 {
+		fmt.Printf(" · %d manual-only", n.manualOnly)
 	}
-	if cleanable > 0 {
-		fmt.Printf(" · %d cleanable", cleanable)
+	if n.cleanable > 0 {
+		fmt.Printf(" · %d cleanable", n.cleanable)
+	}
+	if n.held > 0 {
+		fmt.Printf(" · %d held", n.held)
 	}
 	fmt.Println()
 }
@@ -270,7 +286,7 @@ func PrintVerifyReport(
 	printVerifyHeader(ok, stats.failed, skipped, stats.unattempted)
 
 	if stats.remaining == 0 && len(blind) == 0 {
-		printVerifiedClean(stats.unattempted)
+		printVerifiedClean(stats.unattempted, countStatus(model.StatusHeld, updates))
 		printVerifyUnattempted(groups.unattempted)
 		return stats
 	}
@@ -279,6 +295,7 @@ func PrintVerifyReport(
 	}
 	printVerifyGroup("Need password / Terminal", groups.needPass, resultByItem)
 	printVerifyGroup("Manual update only", groups.manual, resultByItem)
+	printVerifyGroup("Not updated to protect a held package", groups.holdBlocked, resultByItem)
 	printVerifyGroup("Failed", appendItems(groups.failed, blind), resultByItem)
 	printVerifyGroup("Others", groups.other, resultByItem)
 	printVerifyUnattempted(groups.unattempted)
@@ -288,9 +305,13 @@ func PrintVerifyReport(
 // printVerifiedClean closes a report with nothing left to resolve. When only
 // unattempted items remain, the headline says so instead of claiming that
 // nothing is outdated.
-func printVerifiedClean(unattempted int) {
+func printVerifiedClean(unattempted, held int) {
 	if unattempted > 0 {
 		fmt.Println("\n✓ Verified — no planned item is still outdated")
+		return
+	}
+	if held > 0 {
+		fmt.Printf("\n✓ Verified — nothing else is outdated (%d held)\n", held)
 		return
 	}
 	fmt.Println("\n✓ Verified — nothing outdated remains")
@@ -419,7 +440,7 @@ func printVerifyHeader(ok, fail, skipped, unattempted int) {
 	fmt.Println("\n📋 Report:")
 	fmt.Printf("  ✓ %d updated", ok)
 	if skipped > 0 {
-		fmt.Printf(" · ⊘ %d skipped (password/cancelled)", skipped)
+		fmt.Printf(" · ⊘ %d skipped (password/cancelled/held)", skipped)
 	}
 	if fail > 0 {
 		fmt.Printf(" · ✘ %d failed", fail)
@@ -453,6 +474,8 @@ func classifyRemaining(
 				g.needPass = append(g.needPass, it)
 			case updater.KindManualOnly:
 				g.manual = append(g.manual, it)
+			case updater.KindHoldBlocked:
+				g.holdBlocked = append(g.holdBlocked, it)
 			case updater.KindFailed:
 				g.failed = append(g.failed, it)
 			default:
@@ -478,6 +501,9 @@ func printVerifyGroup(title string, items []*model.Item, results map[itemKey]*up
 			reason = it.KeepPolicy
 		}
 		cmd := updater.SuggestCommand(it)
+		if updater.IsHoldBlocked(res) || updater.IsHoldUnchecked(res) {
+			cmd = "" // running it by hand could change the held package
+		}
 		line := fmt.Sprintf("    • %s", it.Name)
 		if reason != "" {
 			line += " — " + reason
