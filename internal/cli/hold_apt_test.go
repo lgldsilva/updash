@@ -2,20 +2,24 @@ package cli
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lgldsilva/updash/internal/model"
 	"github.com/lgldsilva/updash/internal/scanner"
+	"github.com/lgldsilva/updash/internal/updater"
 )
 
 // holdApt describes the apt host the fixtures imitate. curl has no relation to
 // the held nvidia-driver; app needs its new version.
 type holdApt struct {
 	native     string // `apt-mark showhold`
+	simulate   string // shell run by every simulation first ("" = nothing)
 	upgradable string // names `apt list --upgradable` prints before the install
 }
 
@@ -46,6 +50,8 @@ func installHoldApt(t *testing.T, host holdApt) (calls string) {
 		"native="+shQuote(host.native)+"\n"+
 		"case \"$* \" in\n"+
 		"update*) exit 0 ;;\n"+
+		"*' -s '*) :; "+host.simulate+" ;;\nesac\n"+
+		"case \"$* \" in\n"+
 		"*' nvidia-driver '*) [ -z \"$native\" ] || { echo 'E: Held packages were changed and -y was used without --allow-change-held-packages.' >&2; exit 100; } ;;\n"+
 		"*' app '*) [ -z \"$native\" ] || { echo ' app : Depends: nvidia-driver (>= 580)' >&2; exit 100; }\n"+
 		"  echo 'Inst nvidia-driver [570] (580 stable [amd64])' ;;\n"+
@@ -57,6 +63,14 @@ func installHoldApt(t *testing.T, host holdApt) (calls string) {
 		return []*model.SourceSummary{scanner.ScanSource(ctx, &scanner.AptSource{}, plat)}
 	})
 	return calls
+}
+
+// aptCaller is who the fixture log says ran apt-get: root needs no sudo.
+func aptCaller() string {
+	if os.Geteuid() == 0 {
+		return "user "
+	}
+	return "sudo "
 }
 
 func assertOutput(t *testing.T, out string, want, unwanted []string) {
@@ -90,7 +104,7 @@ func TestRunUpdate_HeldAptPackageDoesNotBreakOrJoinTheBatch(t *testing.T) {
 			if err != nil || ok != 1 || fail != 0 {
 				t.Fatalf("ok=%d fail=%d err=%v\n%s", ok, fail, err, out)
 			}
-			want := []string{"sudo update", "sudo install --only-upgrade -y -s curl", "sudo install --only-upgrade -y curl"}
+			want := []string{aptCaller() + "update", aptCaller() + "install --only-upgrade -y -s curl", aptCaller() + "install --only-upgrade -y curl"}
 			if got := readLines(t, calls); !slices.Equal(got, want) {
 				t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
 			}
@@ -111,11 +125,11 @@ func TestRunUpdate_SimulationFindsAHeldDependency(t *testing.T) {
 			var ok, fail int
 			out := captureStdout(t, func() { ok, fail, _ = RunUpdate(context.Background(), Config{}) })
 			want := []string{
-				"sudo update",
-				"sudo install --only-upgrade -y -s app curl",
-				"sudo install --only-upgrade -y -s app",
-				"sudo install --only-upgrade -y -s curl",
-				"sudo install --only-upgrade -y curl",
+				aptCaller() + "update",
+				aptCaller() + "install --only-upgrade -y -s app curl",
+				aptCaller() + "install --only-upgrade -y -s app",
+				aptCaller() + "install --only-upgrade -y -s curl",
+				aptCaller() + "install --only-upgrade -y curl",
 			}
 			if got := readLines(t, calls); ok != 1 || fail != 0 || !slices.Equal(got, want) {
 				t.Fatalf("ok=%d fail=%d calls:\n%s\n%s", ok, fail, strings.Join(got, "\n"), out)
@@ -134,4 +148,30 @@ func TestRunAll_BlockedUpdatesAreNotUpToDate(t *testing.T) {
 		}
 	})
 	assertOutput(t, out, []string{"app — held: would also change nvidia-driver"}, []string{"Everything is up to date"})
+}
+
+// A package that could not be checked is a failure for cron, whatever its name
+// or apt's message look like to the password and Homebrew heuristics.
+func TestRunUpdate_UncheckedHoldsFailTheRun(t *testing.T) {
+	for _, tc := range []struct{ name, pkg, simulate, reason string }{
+		{"message mentions sudo", "curl", "echo 'E: run dpkg --configure -a with sudo' >&2; exit 100", "with sudo"},
+		{"out of time, name of a Homebrew hint", "microsoft-edge-stable", "kill -STOP $$", "in time"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installHoldApt(t, holdApt{upgradable: tc.pkg, simulate: tc.simulate})
+			t.Setenv("UPDASH_HOLD", "apt:nvidia-*")
+			executePreparedBatch = func(ctx context.Context, b *updater.PreparedUpdateBatch, opts updater.Options) []*updater.Result {
+				ctx, cancel := context.WithTimeout(ctx, 6*time.Second) // half of it goes to the simulation
+				defer cancel()
+				return updater.ExecutePreparedBatch(ctx, b, opts)
+			}
+			var fail int
+			var err error
+			out := captureStdout(t, func() { _, fail, err = RunUpdate(context.Background(), Config{}) })
+			if fail != 1 || ExitCode(err) == 0 {
+				t.Fatalf("fail=%d err=%v\n%s", fail, err, out)
+			}
+			assertOutput(t, out, []string{"Failed:", "could not check held packages", tc.reason}, []string{"Need password"})
+		})
+	}
 }

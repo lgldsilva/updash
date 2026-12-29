@@ -30,6 +30,11 @@ func ClassifyItem(item *model.Item, result *Result) (ItemKind, string) {
 	if IsHoldBlocked(result) {
 		return KindHoldBlocked, strings.TrimPrefix(errMsg, "⊘ ")
 	}
+	if IsHoldUnchecked(result) {
+		// Its text may quote apt and match the hints below, which would turn a
+		// failure into something the user has to do.
+		return KindFailed, errMsg
+	}
 	if reason, ok := manualOnlyReason(item, errMsg); ok {
 		return KindManualOnly, reason
 	}

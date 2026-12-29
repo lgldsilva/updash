@@ -16,11 +16,20 @@ import (
 // fakeApt answers apt-get the way apt does: a simulation reports what sim
 // says about the named packages, an install is recorded.
 type fakeApt struct {
-	native    string // `apt-mark showhold`
+	native    string    // `apt-mark showhold`
+	batchEnd  time.Time // deadline of the whole batch
 	sim       func(ctx context.Context, names []string) (out string, err error)
 	hangAfter int      // simulations answered before the rest hang (0 = never)
 	simulated []string // command lines of the simulations, with their privilege
+	approved  []string // the last set a simulation found clear
+	reserved  bool     // every simulation left half of the batch time over
 	installed []string
+}
+
+// noteDeadline checks the deadline of a simulation against the batch's.
+func (f *fakeApt) noteDeadline(ctx context.Context, batchEnd time.Time) {
+	end, ok := ctx.Deadline()
+	f.reserved = ok && (len(f.simulated) == 0 || f.reserved) && batchEnd.Sub(end) >= time.Until(batchEnd)/2
 }
 
 func stubApt(t *testing.T, f *fakeApt) {
@@ -34,6 +43,7 @@ func stubApt(t *testing.T, f *fakeApt) {
 			case i < 0:
 				return "", "", nil
 			case slices.Contains(args, "-s"):
+				f.noteDeadline(ctx, f.batchEnd)
 				f.simulated = append(f.simulated, prefix+name+" "+strings.Join(args, " "))
 				if f.hangAfter > 0 && len(f.simulated) > f.hangAfter {
 					<-ctx.Done()
@@ -45,8 +55,11 @@ func stubApt(t *testing.T, f *fakeApt) {
 			if err != nil {
 				return "", out, err
 			}
-			if !slices.Contains(args, "-s") {
+			switch {
+			case !slices.Contains(args, "-s"):
 				f.installed = names
+			case out == "":
+				f.approved = names
 			}
 			return out, "", nil
 		}
@@ -128,6 +141,7 @@ func TestAptHold_SlowSimulationsLeaveTimeToInstall(t *testing.T) {
 	stubApt(t, f)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	f.batchEnd, _ = ctx.Deadline()
 	batch, err := PrepareUpdateBatch(ctx, model.CatApt, aptItems(numbered(200)...))
 	if err != nil {
 		t.Fatal(err)
@@ -152,8 +166,11 @@ func TestAptHold_SlowSimulationsLeaveTimeToInstall(t *testing.T) {
 	if len(f.installed) == 0 || ok != len(f.installed) || unchecked == 0 || ok+blocked+unchecked != 200 {
 		t.Fatalf("installed=%d ok=%d blocked=%d unchecked=%d", len(f.installed), ok, blocked, unchecked)
 	}
-	if slices.ContainsFunc(f.installed, conflicts) {
-		t.Fatalf("installed a conflicting package: %v", f.installed)
+	if !slices.Equal(f.installed, f.approved) {
+		t.Fatalf("installed a set no simulation approved:\n%v\n%v", f.installed, f.approved)
+	}
+	if !f.reserved {
+		t.Fatal("a simulation could use more than half of the batch time")
 	}
 }
 
