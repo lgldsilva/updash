@@ -15,9 +15,9 @@ import (
 func restoreHooks(t *testing.T) {
 	t.Helper()
 	od, oc, ou, opb, epb, enpm, oe, on, opm, of, oi := detectPlatform, cleanOneFn, updateCategory, prepareUpdateBatch, executePreparedBatch, executeNpmSkippingElevated, canElevateNP, nativeMacAvail, promptMacSess, formatBytesFn, stdinIsTTYFn
-	opu, osel := planUpdateCommands, runSelection
+	opu, osel, orb := planUpdateCommands, runSelection, readRebootStatus
 	t.Cleanup(func() {
-		planUpdateCommands, runSelection = opu, osel
+		planUpdateCommands, runSelection, readRebootStatus = opu, osel, orb
 		detectPlatform, cleanOneFn, updateCategory, prepareUpdateBatch, executePreparedBatch = od, oc, ou, opb, epb
 		executeNpmSkippingElevated = enpm
 		canElevateNP, nativeMacAvail, promptMacSess = oe, on, opm

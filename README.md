@@ -239,6 +239,46 @@ updash --check --json | jq '.held_packages[]? | {name, current, available, hold_
 Held packages are counted in `held` (total and per source), not in `outdated`.
 These fields appear only when something is held. Held packages do not change the exit code, with or without `--strict`.
 
+### Pending reboot
+
+On Linux, `--check`, `--update` and `--all` end with a notice when the machine
+is waiting for a reboot:
+
+```text
+⚠ Reboot pending: requested by the system
+  Packages: linux-image-7.0.0-56-generic, linux-base, libc6
+
+⚠ NVIDIA driver mismatch: 580.178.04 loaded, 580.196.11 installed
+  The GPU may stop working until the installed driver is loaded, normally at the next reboot
+```
+
+updash only informs: it never restarts the machine, and the exit code does not
+change. The request may be older than the current run. It reads files only:
+
+- `/run/reboot-required` and `/run/reboot-required.pkgs` (Debian, Ubuntu and
+  derivatives). The text shows at most 5 packages; the JSON lists all of them.
+- The version of the loaded NVIDIA module against the installed driver library.
+  Nothing is said when more than one installed version is found.
+
+| What you see | Meaning |
+|--------------|---------|
+| `⚠ Reboot pending` | The system asked for a reboot |
+| `ℹ Reboot status unknown` | A system with apt where nothing records these requests (or they cannot be read). Hidden by `--quiet` |
+| No line, with apt | No reboot was requested |
+| No line, without apt | updash has no source for this there |
+
+With `--only`, the notice appears only for `apt`, `dnf`, `zypper`, `pacman` and
+`apk`. It is not shown with `--dry-run`, in `--clean` or in the TUI.
+
+In `--check --json`, `reboot_pending` exists only when something is pending, so
+its absence does not prove that no reboot is needed:
+
+```sh
+updash --check --json | jq '.reboot_pending // empty'
+# {"requested_by_system": true, "packages": ["linux-base"],
+#  "nvidia": {"loaded": "580.178.04", "installed": "580.196.11"}}
+```
+
 ## Holding packages
 
 `UPDASH_HOLD` lists packages updash must never update by itself. It is empty by

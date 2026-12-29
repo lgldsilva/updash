@@ -25,6 +25,7 @@ Entry modes in `cmd/updash/main.go`:
 
 ```
 platform/detect.go   → OS + available package managers (+ HasOpenCode)
+platform/reboot.go   → pending reboot (Debian flag, NVIDIA loaded ≠ installed); reads files only, informs only, unknown ≠ not requested
 scanner/             → Source interface + RunAll() (parallel, max 6 workers)
   ├── brew, apt, mas, winget, … package managers
   ├── opencode.go    → npm outdated --prefix ~/.config/opencode
