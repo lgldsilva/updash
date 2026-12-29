@@ -29,6 +29,17 @@ func planLines(plans []CommandPlan) string {
 	return strings.Join(lines, "\n")
 }
 
+// assertOnlyExcluded fails when a command names pkg other than to exclude it.
+func assertOnlyExcluded(t *testing.T, plan, pkg string) {
+	t.Helper()
+	for _, line := range strings.Split(plan, "\n") {
+		excluded := strings.Contains(line, "exclude=") || strings.Contains(line, "--ignore") || strings.HasPrefix(line, holdReasonPrefix)
+		if strings.Contains(line, pkg) && !excluded {
+			t.Errorf("held package reached: %s", line)
+		}
+	}
+}
+
 func TestHeldPackageNeverReachesACommand(t *testing.T) {
 	prefix := npmPrefixRunner
 	t.Cleanup(func() { npmPrefixRunner = prefix })
@@ -76,12 +87,7 @@ func TestHeldPackageNeverReachesACommand(t *testing.T) {
 			if len(batch.Items()) != 2 {
 				t.Errorf("held item is still in the batch: %d items", len(batch.Items()))
 			}
-			for _, line := range strings.Split(got, "\n") {
-				excluded := strings.Contains(line, "exclude=") || strings.Contains(line, "--ignore") || strings.HasPrefix(line, holdReasonPrefix)
-				if strings.Contains(line, "badpkg") && !excluded {
-					t.Errorf("held package reached: %s", line)
-				}
-			}
+			assertOnlyExcluded(t, got, "badpkg")
 		})
 	}
 }

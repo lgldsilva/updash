@@ -236,8 +236,8 @@ updash --check --json | jq '.errors, .unverified, .info'
 updash --check --json | jq '.held_packages[]? | {name, current, available, hold_reason}'
 ```
 
-Held packages are counted in `held` (total and per source), not in `outdated`,
-and do not change the exit code, with or without `--strict`.
+Held packages are counted in `held` (total and per source), not in `outdated`.
+These fields appear only when something is held. Held packages do not change the exit code, with or without `--strict`.
 
 ## Holding packages
 
@@ -253,6 +253,8 @@ UPDASH_HOLD=apt:nvidia-*,apt:linux-*,docker-ce
   `*` also matches `/`, so `*codex*` holds `@openai/codex`.
 - `category:glob` limits the entry to one update category (the names of
   `--only`, plus `gh-ext`). Without a prefix it applies to all of them.
+- For apt, `name:arch` as printed by dpkg is accepted and holds the package in
+  every architecture. `apt:*:i386` is an error, not a way to hold an architecture.
 - A name with spaces needs its category: `agent:Claude Code`.
 - A malformed glob, an unknown category, braces, `;` or a stray space is an error: updash exits with code 2
   before scanning.
@@ -264,6 +266,14 @@ holds them. They are never part of `--update`, `--all` or update-all, and the
 report after an update does not count them as failed or still outdated. To
 update one, remove the entry (or run `apt-mark unhold`).
 
+apt simulations take at most 10 minutes, and never more than half of the time
+left for the batch. After that, only what was already proven safe is installed;
+the rest is named in the report and counts as failed. They run with the
+privileges and options of the install, unless sudo would ask for the password
+again. Another program changing apt's state between the simulation and the
+install can still change the result: updash does not check the transaction a
+second time.
+
 A package that is not held itself but was skipped to protect a held one is
 reported as such. It is not a failure, but it is still outdated, so
 `--update --strict` exits non-zero.
@@ -273,7 +283,7 @@ commands below even when nothing of theirs is held.
 
 | Manager | How the held package is kept out |
 |---------|----------------------------------|
-| apt | Not named. The install is simulated first (`apt-get -s`); packages that would change a held one are skipped, the rest is updated |
+| apt | Not named. The install is simulated first (`apt-get -s`); packages that would change a held one are skipped, the rest is updated. Every `apt-mark hold` counts here, listed by the scan or not |
 | dnf/yum, pacman/yay | `--exclude=` / `--ignore`. If another package requires the new version of a held one, the manager may refuse the whole transaction; that is reported as a failure |
 | apk | `--ignore`, after a `--simulate` run. If a held package would still change, nothing is updated. Needs apk-tools 2.12 or newer |
 | zypper | There is no exclusion for one run. If a held package has an update, the whole category is refused; `zypper addlock <name>` lets the others update |

@@ -3,77 +3,12 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/lgldsilva/updash/internal/model"
-	"github.com/lgldsilva/updash/internal/scanner"
 	"github.com/lgldsilva/updash/internal/updater"
 )
-
-// installHoldApt wires the real apt source, planner and executor to fixture
-// binaries that are the whole PATH. apt-get behaves like the real one about
-// holds: naming a package held with apt-mark fails the whole -y batch.
-func installHoldApt(t *testing.T, native string) (calls string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("apt fixtures are shell scripts")
-	}
-	restoreHooks(t)
-	fakeScan(nil, nil)
-	withRealUpdater(t)
-	canElevateNP = func(context.Context) bool { return true }
-	dir := t.TempDir()
-	calls = filepath.Join(dir, "calls")
-	done := filepath.Join(dir, "done")
-	writeScript(t, filepath.Join(dir, "apt"), "#!/bin/sh\necho Listing...\n"+
-		"[ -f "+shQuote(done)+" ] || echo 'curl/stable 8.2 amd64 [upgradable from: 8.1]'\n"+
-		"echo 'nvidia-driver/stable 580 amd64 [upgradable from: 570]'\n")
-	writeScript(t, filepath.Join(dir, "apt-mark"), "#!/bin/sh\necho "+shQuote(native)+"\n")
-	writeScript(t, filepath.Join(dir, "apt-get"), "#!/bin/sh\nif [ \"$1\" = -s ]; then echo 'Inst curl [8.1] (8.2 stable [amd64])'; fi\n")
-	writeScript(t, filepath.Join(dir, "sudo"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "+shQuote(calls)+"\n"+
-		"case \"$*\" in\n*install*nvidia-driver*) echo 'E: Held packages were changed and -y was used without --allow-change-held-packages.' >&2; exit 100 ;;\n"+
-		"*install*) : > "+shQuote(done)+" ;;\nesac\n")
-	dropInheritedUpdateEnv(t)
-	t.Setenv("PATH", dir)
-	scopedFake(func(ctx context.Context, plat model.PlatformInfo, _ bool) []*model.SourceSummary {
-		return []*model.SourceSummary{scanner.ScanSource(ctx, &scanner.AptSource{}, plat)}
-	})
-	return calls
-}
-
-func TestRunUpdate_HeldAptPackageDoesNotBreakOrJoinTheBatch(t *testing.T) {
-	for _, tc := range []struct{ name, native, env, reason string }{
-		{"apt-mark hold", "nvidia-driver", "", "apt-mark hold"},
-		{"UPDASH_HOLD", "", "apt:nvidia-*", "UPDASH_HOLD apt:nvidia-*"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			calls := installHoldApt(t, tc.native)
-			t.Setenv("UPDASH_HOLD", tc.env)
-			var ok, fail int
-			var err error
-			out := captureStdout(t, func() { ok, fail, err = RunUpdate(context.Background(), Config{Strict: true}) })
-			if err != nil || ok != 1 || fail != 0 {
-				t.Fatalf("ok=%d fail=%d err=%v\n%s", ok, fail, err, out)
-			}
-			if got := readLines(t, calls); !containsLine(got, "apt-get install --only-upgrade -y curl") || strings.Contains(strings.Join(got, "\n"), "nvidia") {
-				t.Fatalf("commands: %v", got)
-			}
-			for _, want := range []string{"1 item(s) held", "nvidia-driver  570 → 580", "(held: " + tc.reason + ")", "nothing else is outdated (1 held)"} {
-				if !strings.Contains(out, want) {
-					t.Errorf("missing %q in:\n%s", want, out)
-				}
-			}
-			for _, unwanted := range []string{"still outdated", "not attempted", "✘"} {
-				if strings.Contains(out, unwanted) {
-					t.Errorf("held item reported as %q:\n%s", unwanted, out)
-				}
-			}
-		})
-	}
-}
 
 func heldSummary(items ...*model.Item) []*model.SourceSummary {
 	s := &model.SourceSummary{Category: model.CatApt, Label: "apt", Icon: "🐧", Items: items, Total: len(items)}
@@ -179,5 +114,17 @@ func TestVerifyReport_HoldBlockedIsNotAFailure(t *testing.T) {
 	}
 	if !strings.Contains(out, "Not updated to protect a held package") || !strings.Contains(out, "app — held: would also change nvidia-driver") {
 		t.Fatalf("output:\n%s", out)
+	}
+}
+
+// The report of a host without holds must not change for strict consumers.
+func TestCheckJSON_WithoutHoldsIsUnchanged(t *testing.T) {
+	curl := &model.Item{Name: "curl", Category: model.CatApt, CurrentVer: "1", AvailableVer: "2", Status: model.StatusOutdated}
+	raw, err := json.Marshal(BuildCheckReport(heldSummary(curl), nil))
+	const want = `{"outdated":1,"cleanable":0,"errors":0,"unverified":0,"info":0,` +
+		`"updates":[{"name":"curl","category":"apt","current":"1","available":"2","status":"outdated"}],"cleanup":[],` +
+		`"sources":[{"category":"apt","label":"apt","outdated":1,"total":1,"kind":"update","errors":0,"unverified":0,"info":0}]}`
+	if err != nil || string(raw) != want {
+		t.Fatalf("report changed (%v)\n got %s\nwant %s", err, raw, want)
 	}
 }

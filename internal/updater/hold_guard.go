@@ -18,6 +18,9 @@ import (
 // executeWithHolds runs a batch whose category needs that check. handled is
 // false when the regular executor is already safe.
 func executeWithHolds(ctx context.Context, b *PreparedUpdateBatch, opts Options) (results []*Result, handled bool) {
+	if b.category == model.CatApt {
+		b.hold = b.hold.withNames(aptNativeHolds(ctx))
+	}
 	if !b.hold.active() || len(b.plans) == 0 || b.plans[0].Scope == CommandScopeManual {
 		return nil, false
 	}
@@ -43,6 +46,15 @@ func executeWithHolds(ctx context.Context, b *PreparedUpdateBatch, opts Options)
 // IsHoldBlocked reports a result that was stopped to protect a held package.
 func IsHoldBlocked(r *Result) bool {
 	return r != nil && !r.Success && strings.HasPrefix(r.Error, "⊘ "+holdReasonPrefix)
+}
+
+// holdUnchecked starts the error of an update that did not run because it was
+// not possible to tell whether it would change a held package.
+const holdUnchecked = "could not check held packages"
+
+// IsHoldUnchecked reports a result that failed for that reason.
+func IsHoldUnchecked(r *Result) bool {
+	return r != nil && !r.Success && strings.HasPrefix(r.Error, holdUnchecked)
 }
 
 func holdBlockedResult(item *model.Item, reason string) *Result {
@@ -121,7 +133,7 @@ func executePreviewed(ctx context.Context, b *PreparedUpdateBatch, opts Options)
 }
 
 func holdCheckFailed(items []*model.Item, err error) []*Result {
-	return failedBatch(items, fmt.Errorf("could not check held packages, nothing updated: %w", err))
+	return failedBatch(items, fmt.Errorf(holdUnchecked+", nothing updated: %w", err))
 }
 
 func holdBlockedBatch(b *PreparedUpdateBatch, reason string) []*Result {

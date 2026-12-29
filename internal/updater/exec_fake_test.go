@@ -34,6 +34,7 @@ func TestMain(m *testing.M) {
 		return "", &exec.Error{Name: file, Err: exec.ErrNotFound}
 	}
 	geteuid = func() int { return 1000 }
+	sudoReady = func(context.Context) error { return nil }
 	rpmToolName = func() string { return "dnf" }
 	// The real helper probes `sudo -n true` on the host; elevate's own tests
 	// cover it (TestAttachSubprocessSudo_*).

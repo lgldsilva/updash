@@ -490,8 +490,8 @@ func RunAll(ctx context.Context, cfg Config) error {
 		return err
 	}
 	if uok == 0 && cok == 0 {
-		// Held packages were listed above; they are neither up to date nor done.
-		printNothingDone(hasInformational(updates, cleanup), cOmitted+len(collectHeld(updates, "")))
+		// Held packages, and updates the run left behind, were listed above.
+		printNothingDone(hasInformational(updates, cleanup), cOmitted+pendingUpdates(updates))
 	}
 	return nil
 }
@@ -521,7 +521,7 @@ func runAllOutcome(ufail, cfail int, partial bool) error {
 }
 
 // printNothingDone closes a --all run that changed nothing. Items omitted for
-// sudo or held by the user were not handled, so "up to date and clean" would
+// sudo, held by the user or left behind were not handled, so "up to date and clean" would
 // be false: their count was already printed and nothing more is claimed.
 func printNothingDone(informational bool, omitted int) {
 	if informational {

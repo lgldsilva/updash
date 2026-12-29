@@ -501,8 +501,8 @@ func printVerifyGroup(title string, items []*model.Item, results map[itemKey]*up
 			reason = it.KeepPolicy
 		}
 		cmd := updater.SuggestCommand(it)
-		if updater.IsHoldBlocked(res) {
-			cmd = "" // running it by hand would change the held package
+		if updater.IsHoldBlocked(res) || updater.IsHoldUnchecked(res) {
+			cmd = "" // running it by hand could change the held package
 		}
 		line := fmt.Sprintf("    • %s", it.Name)
 		if reason != "" {

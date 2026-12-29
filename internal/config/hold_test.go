@@ -29,6 +29,9 @@ func TestParseHold_Matches(t *testing.T) {
 		{"@openai/*", "@openai/codex", model.CatNpm, true},
 		{"python3.1[0-2]", "python3.11", model.CatApt, true},
 		{"python3.1[0-2]", "python3.13", model.CatApt, false},
+		{"apt:libnvidia-compute-580:amd64", "libnvidia-compute-580", model.CatApt, true},
+		{"apt:libnvidia-*:*", "libnvidia-compute-580", model.CatApt, true},
+		{"apt:libnvidia-*:i386", "curl", model.CatApt, false},
 		{"NVIDIA-*", "nvidia-driver", model.CatApt, false},
 		{"*", "", model.CatApt, false},
 	} {
@@ -44,16 +47,23 @@ func TestParseHold_Matches(t *testing.T) {
 
 func TestParseHold_InvalidEntryIsAnError(t *testing.T) {
 	for raw, want := range map[string]string{
-		"nvidia-[":                "malformed glob",
-		"ok,abc[z-a":              "malformed glob",
-		"linux-{image,headers}-*": "unsupported character",
-		"apt:nvidia-*;docker-ce":  "unsupported character",
-		"nvidia-* docker-ce":      "unexpected space",
-		"apt:[!a]*":               "negate a class",
-		"ok,apt:":                 "empty package pattern",
-		"aptt:nvidia-*":           `unknown update category "aptt"`,
-		":nvidia-*":               "unknown update category",
-		"homelab-clean:foo":       "unknown update category",
+		"nvidia-[":                 "malformed glob",
+		"ok,abc[z-a":               "malformed glob",
+		"linux-{image,headers}-*":  "unsupported character",
+		"apt:nvidia-*;docker-ce":   "unsupported character",
+		"apt:foo:":                 "malformed architecture",
+		"apt:foo:amd64 docker-ce":  "malformed architecture",
+		"apt:foo:amd64;docker-ce":  "malformed architecture",
+		"apt:foo:amd64\ndocker-ce": "malformed architecture",
+		"apt:foo:{amd64":           "malformed architecture",
+		"apt:foo:amd64:x":          "malformed architecture",
+		"apt:*:i386":               "whole architecture",
+		"nvidia-* docker-ce":       "unexpected space",
+		"apt:[!a]*":                "negate a class",
+		"ok,apt:":                  "empty package pattern",
+		"aptt:nvidia-*":            `unknown update category "aptt"`,
+		":nvidia-*":                "unknown update category",
+		"homelab-clean:foo":        "unknown update category",
 	} {
 		rules, err := ParseHold(raw)
 		if err == nil || rules != nil {

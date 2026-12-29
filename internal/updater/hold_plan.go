@@ -27,6 +27,17 @@ type holdSet struct {
 
 func (h holdSet) active() bool { return len(h.names) > 0 || len(h.patterns) > 0 }
 
+// withNames returns h with more held packages.
+func (h holdSet) withNames(names []string) holdSet {
+	h.names = slices.Clone(h.names)
+	for _, name := range names {
+		if !slices.Contains(h.names, name) {
+			h.names = append(h.names, name)
+		}
+	}
+	return h
+}
+
 // selectors are the names and globs for a package manager's own exclusion
 // flag. The globs also cover packages published after the scan.
 func (h holdSet) selectors() []string {

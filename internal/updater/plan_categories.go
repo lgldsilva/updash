@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"slices"
 
 	"github.com/lgldsilva/updash/internal/model"
 )
@@ -74,6 +75,9 @@ func planMAS(_ context.Context, items []*model.Item) ([]CommandPlan, error) {
 	return plans, nil
 }
 
+// aptInstallArgs is shared with the simulation that precedes the install.
+var aptInstallArgs = []string{"install", "--only-upgrade", flagYes}
+
 func planApt(_ context.Context, items []*model.Item) ([]CommandPlan, error) {
 	names, err := planItemNames(items)
 	if err != nil {
@@ -81,7 +85,7 @@ func planApt(_ context.Context, items []*model.Item) ([]CommandPlan, error) {
 	}
 	return []CommandPlan{
 		{Name: "apt-get", Args: []string{commandUpdate}, Scope: CommandScopeCategoryGlobal, Elevated: true},
-		{Name: "apt-get", Args: append([]string{"install", "--only-upgrade", flagYes}, names...), Scope: CommandScopeExact, Elevated: true},
+		{Name: "apt-get", Args: append(slices.Clone(aptInstallArgs), names...), Scope: CommandScopeExact, Elevated: true},
 	}, nil
 }
 

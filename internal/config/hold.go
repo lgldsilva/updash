@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -74,6 +75,12 @@ func parseHoldRule(entry string) (HoldRule, error) {
 	if rule.Pattern == "" {
 		return HoldRule{}, fmt.Errorf("empty package pattern")
 	}
+	if rule.Category == model.CatApt {
+		var err error
+		if rule.Pattern, err = dropAptArch(rule.Pattern); err != nil {
+			return HoldRule{}, err
+		}
+	}
 	if strings.ContainsAny(rule.Pattern, "{};") {
 		return HoldRule{}, fmt.Errorf("unsupported character (separate entries with a comma; braces are not expanded)")
 	}
@@ -88,6 +95,27 @@ func parseHoldRule(entry string) (HoldRule, error) {
 		return HoldRule{}, fmt.Errorf("malformed glob (use *, ? and [a-z])")
 	}
 	return rule, nil
+}
+
+// aptArch is strict so that a forgotten comma after the architecture cannot
+// make the next entry disappear.
+var aptArch = regexp.MustCompile(`\A[a-z0-9*?-]+\z`)
+
+// dropAptArch removes the architecture of a dpkg identifier ("libfoo:amd64").
+// updash works with plain names and the architectures of a package move
+// together, so the rule holds all of them.
+func dropAptArch(pattern string) (string, error) {
+	name, arch, qualified := strings.Cut(pattern, ":")
+	if !qualified {
+		return pattern, nil
+	}
+	if !aptArch.MatchString(arch) {
+		return "", fmt.Errorf("malformed architecture (use name or name:arch, and separate entries with a comma)")
+	}
+	if strings.Trim(name, "*?") == "" {
+		return "", fmt.Errorf("cannot hold a whole architecture (a rule holds every architecture of a package)")
+	}
+	return name, nil
 }
 
 func categoryList() string {

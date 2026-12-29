@@ -4,13 +4,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/lgldsilva/updash/internal/model"
+	"github.com/lgldsilva/updash/internal/scanner"
 )
+
+// aptSimulationBudget caps the time spent looking for conflicts with holds.
+const aptSimulationBudget = 10 * time.Minute
+
+// aptNativeHolds reads every `apt-mark hold`. The scan only knows those that
+// were outdated at the time, but apt refuses the batch for any of them. When
+// they cannot be read apt still protects them.
+func aptNativeHolds(ctx context.Context) []string {
+	out, err := holdProbe(ctx, "apt-mark", "showhold")
+	if err != nil {
+		return nil
+	}
+	return scanner.ParseAptHolds(string(out))
+}
 
 // executeAptWithHolds refreshes the lists, drops the packages that cannot be
 // upgraded without changing a held one, and installs the rest.
@@ -19,89 +34,116 @@ func executeAptWithHolds(ctx context.Context, b *PreparedUpdateBatch, opts Optio
 	if !refresh.Success {
 		return failedBatchWithOutput(b.items, refresh.Error, refresh.Output)
 	}
-	keep, blocked, err := aptKeepClearOfHolds(ctx, b.items, b.hold)
-	if err != nil {
+	split := newAptSplitter(ctx, b)
+	if err := split.run(ctx, b.items); err != nil {
 		return failedBatchWithOutput(b.items, err.Error(), refresh.Output)
 	}
-	if len(keep) == 0 {
-		return blocked
+	if len(split.safe) == 0 {
+		return split.left
 	}
-	plans, err := planApt(ctx, keep)
+	plans, err := planApt(ctx, split.safe)
 	if err != nil {
 		return failedBatch(b.items, err)
 	}
 	install := plans[1]
 	install.Elevated = b.plans[1].Elevated
-	results := executeSequentialPlans(ctx, keep, []CommandPlan{install}, opts)
-	return append(results, blocked...)
+	results := executeSequentialPlans(ctx, split.safe, []CommandPlan{install}, opts)
+	return append(results, split.left...)
 }
 
-// aptKeepClearOfHolds splits items into those apt can upgrade without changing
-// a held package and results explaining the others.
-func aptKeepClearOfHolds(ctx context.Context, items []*model.Item, hold holdSet) (keep []*model.Item, blocked []*Result, err error) {
-	keep, blocked, err = aptSplitByHolds(ctx, items, hold)
-	if err != nil || len(keep) == 0 || len(blocked) == 0 {
-		return keep, blocked, err
-	}
-	// Each part is clear on its own; together they may still collide.
-	touched, err := aptHeldChanges(ctx, keep, hold)
-	if len(touched) == 0 {
-		return keep, blocked, err
-	}
-	return nil, append(blocked, aptBlocked(keep, touched)...), nil
+// aptSplitter separates the packages apt can upgrade without changing a held
+// one. safe has always been simulated as a whole, so it can be installed at
+// any point, even when there is no time to look at the rest.
+type aptSplitter struct {
+	hold     holdSet
+	elevated bool
+	stopped  bool // a simulation hung: do not start another one
+	safe     []*model.Item
+	left     []*Result // blocked by a hold, or not checked in time
 }
 
-// aptSplitByHolds halves a colliding set until the culprits are alone. One
-// simulation can take many seconds, so testing a long list one by one could
-// use up the time of the whole batch.
-func aptSplitByHolds(ctx context.Context, items []*model.Item, hold holdSet) (keep []*model.Item, blocked []*Result, err error) {
-	touched, err := aptHeldChanges(ctx, items, hold)
-	if len(touched) == 0 {
-		return items, nil, err // clear, or a failure unrelated to holds
+// newAptSplitter simulates with the privileges of the install, because apt may
+// read other configuration without them. It gives that up when sudo would ask
+// for a password at every simulation.
+func newAptSplitter(ctx context.Context, b *PreparedUpdateBatch) *aptSplitter {
+	return &aptSplitter{hold: b.hold, elevated: b.plans[1].Elevated && sudoReady(ctx) == nil}
+}
+
+// run fails only when nothing may be installed.
+func (s *aptSplitter) run(ctx context.Context, items []*model.Item) error {
+	budget := aptSimulationBudget
+	if deadline, ok := ctx.Deadline(); ok {
+		// The install shares the deadline: keep at least half of it.
+		budget = min(budget, time.Until(deadline)/2)
 	}
-	if len(items) == 1 {
-		return nil, aptBlocked(items, touched), nil
+	simCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	candidates := make([]*model.Item, 0, len(items))
+	for _, item := range items {
+		if slices.Contains(s.hold.names, item.Name) { // held after the scan
+			s.left = append(s.left, holdBlockedResult(item, "apt-mark hold"))
+			continue
+		}
+		candidates = append(candidates, item)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	if err := s.add(simCtx, candidates); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+// add moves items to safe or left, halving a colliding set until the culprits
+// are alone.
+func (s *aptSplitter) add(ctx context.Context, items []*model.Item) error {
+	together := append(slices.Clone(s.safe), items...)
+	var touched []string
+	var err error
+	if !s.stopped && ctx.Err() == nil {
+		touched, err = s.heldChanges(ctx, together)
+	}
+	var stall *inactivityError
+	s.stopped = s.stopped || ctx.Err() != nil || errors.As(err, &stall)
+	switch {
+	case s.stopped:
+		s.left = append(s.left, failedBatch(items, errors.New(holdUnchecked+" in time, not updated"))...)
+		return nil
+	case len(touched) == 0:
+		if err == nil {
+			s.safe = together
+		}
+		return err // a failure unrelated to holds
+	case len(items) == 1:
+		s.left = append(s.left, holdBlockedResult(items[0], wouldChange(touched)))
+		return nil
 	}
 	half := len(items) / 2
-	for _, part := range [][]*model.Item{items[:half], items[half:]} {
-		partKeep, partBlocked, err := aptSplitByHolds(ctx, part, hold)
-		if err != nil {
-			return nil, nil, err
-		}
-		keep, blocked = append(keep, partKeep...), append(blocked, partBlocked...)
+	if err := s.add(ctx, items[:half]); err != nil {
+		return err
 	}
-	if len(blocked) == 0 { // only the combination collides
-		return nil, aptBlocked(items, touched), nil
-	}
-	return keep, blocked, nil
+	return s.add(ctx, items[half:])
 }
 
-func aptBlocked(items []*model.Item, touched []string) []*Result {
-	results := make([]*Result, len(items))
-	for i, item := range items {
-		results[i] = holdBlockedResult(item, wouldChange(touched))
-	}
-	return results
-}
-
-// aptHeldChanges simulates the install and returns the held packages it would
+// heldChanges simulates the install and returns the held packages it would
 // change. With `apt-mark hold` apt does not plan the change, it fails with an
 // unmet dependency that names the held package; that counts as well.
-func aptHeldChanges(ctx context.Context, items []*model.Item, hold holdSet) ([]string, error) {
+func (s *aptSplitter) heldChanges(ctx context.Context, items []*model.Item) ([]string, error) {
 	names, err := planItemNames(items)
 	if err != nil {
 		return nil, err
 	}
-	out, err := holdProbe(ctx, "apt-get", append([]string{"-s", "install", "--only-upgrade", flagYes}, names...)...)
+	run := runUpdateCmd
+	if s.elevated {
+		run = runElevatedUpdateCmd
+	}
+	args := append(slices.Clone(aptInstallArgs), "-s")
+	out, stderr, err := run(ctx, SilentOptions(), "apt-get", append(args, names...)...)
 	if err == nil {
-		return hold.touched(aptSimulatedChanges(string(out))), nil
+		return s.hold.touched(aptSimulatedChanges(out)), nil
 	}
-	text := string(out)
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		text += "\n" + string(exitErr.Stderr)
-	}
-	return packagesNamedIn(text, hold.names), fmt.Errorf("could not check held packages, nothing installed: apt-get -s: %w", err)
+	return packagesNamedIn(out+"\n"+stderr, s.hold.names), fmt.Errorf(holdUnchecked+", nothing installed: apt-get -s: %w: %s", err, strings.Join(strings.Fields(stderr), " "))
 }
 
 // aptSimulatedChanges lists the packages of the Inst/Remv lines of apt-get -s.

@@ -32,6 +32,18 @@ func collectHeld(summaries []*model.SourceSummary, only string) []*model.Item {
 	return held
 }
 
+// pendingUpdates counts what the scan found outdated or held, whatever became
+// of it afterwards. When a run updated nothing, all of it is still pending.
+func pendingUpdates(summaries []*model.SourceSummary) int {
+	n := len(collectHeld(summaries, ""))
+	for _, s := range summaries {
+		if s != nil {
+			n += s.Outdated
+		}
+	}
+	return n
+}
+
 func printHeldItems(held []*model.Item) {
 	if len(held) == 0 {
 		return

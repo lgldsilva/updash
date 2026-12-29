@@ -90,13 +90,24 @@ func holdIdentities(it *model.Item) []holdIdentity {
 			ids = append(ids, holdIdentity{cat, it.PackageID})
 		}
 	case model.CatNpm, model.CatPnpm, model.CatBun:
-		for _, a := range agentCatalog() {
-			if a.npmPackage != "" && a.npmPackage == it.Name {
-				ids = append(ids, holdIdentity{model.CatAgent, a.name})
-			}
+		if agent := agentOfPackage(it.Name); agent != "" {
+			ids = append(ids, holdIdentity{model.CatAgent, agent}, holdIdentity{model.CatAgent, it.Name})
 		}
 	}
 	return ids
+}
+
+// agentOfPackage returns the agent an npm package installs ("" = none).
+func agentOfPackage(pkg string) string {
+	if pkg == OpenCodePackageV2 || pkg == "@opencode-ai/cli" {
+		pkg = OpenCodePackageV1 // the catalog lists one channel per agent
+	}
+	for _, a := range agentCatalog() {
+		if a.npmPackage != "" && a.npmPackage == pkg {
+			return a.name
+		}
+	}
+	return ""
 }
 
 func hasStatus(items []*model.Item, status model.Status) bool {

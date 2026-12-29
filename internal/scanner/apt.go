@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/lgldsilva/updash/internal/model"
@@ -86,16 +87,21 @@ func markAptHolds(ctx context.Context, items []*model.Item) {
 	if err != nil {
 		return
 	}
-	held := make(map[string]bool)
-	for _, line := range strings.Fields(string(out)) {
-		// A foreign architecture is printed as "name:arch". Multi-arch
-		// siblings move in lockstep, so a hold on one holds the name.
-		name, _, _ := strings.Cut(line, ":")
-		held[name] = true
-	}
+	held := ParseAptHolds(string(out))
 	for _, it := range items {
-		if it.Status == model.StatusOutdated && held[it.Name] {
+		if it.Status == model.StatusOutdated && slices.Contains(held, it.Name) {
 			markHeld(it, "apt-mark hold")
 		}
 	}
+}
+
+// ParseAptHolds returns the package names of `apt-mark showhold`. A foreign
+// architecture is printed as "name:arch"; multi-arch siblings move in
+// lockstep, so a hold on one holds the name.
+func ParseAptHolds(output string) []string {
+	held := strings.Fields(output)
+	for i, id := range held {
+		held[i], _, _ = strings.Cut(id, ":")
+	}
+	return held
 }

@@ -17,7 +17,7 @@ type CheckReport struct {
 	Errors     int          `json:"errors"`
 	Unverified int          `json:"unverified"`
 	Info       int          `json:"info"`
-	Held       int          `json:"held"`
+	Held       int          `json:"held,omitempty"`
 	Problems   []ReportItem `json:"problems,omitempty"`
 	Updates    []ReportItem `json:"updates"`
 	Cleanup    []ReportItem `json:"cleanup"`
@@ -58,7 +58,7 @@ type ReportSource struct {
 	Errors     int    `json:"errors"`
 	Unverified int    `json:"unverified"`
 	Info       int    `json:"info"`
-	Held       int    `json:"held"`
+	Held       int    `json:"held,omitempty"`
 }
 
 // BuildCheckReport aggregates scan results into a stable JSON structure.
