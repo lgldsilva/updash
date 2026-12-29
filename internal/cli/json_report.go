@@ -30,6 +30,9 @@ type CheckReport struct {
 	CheckedOnUpdate []ReportItem   `json:"checked_on_update,omitempty"`
 	Sources         []ReportSource `json:"sources,omitempty"`
 	ElapsedMS       int64          `json:"elapsed_ms,omitempty"`
+	// RebootPending is present only when something is pending. Its absence
+	// also covers hosts that cannot tell.
+	RebootPending *RebootReport `json:"reboot_pending,omitempty"`
 }
 
 // ReportItem is one outdated or cleanable entity.

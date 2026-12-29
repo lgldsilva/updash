@@ -11,6 +11,7 @@ import (
 // Test seams (overridden in unit tests). Production defaults call real deps.
 var (
 	detectPlatform             = platform.Detect
+	readRebootStatus           = platform.ReadRebootStatus
 	cleanOneFn                 = cleaner.CleanOne
 	updateCategory             = updater.UpdateCategory
 	prepareUpdateBatch         = updater.PrepareUpdateBatch

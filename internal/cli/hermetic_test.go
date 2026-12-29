@@ -10,6 +10,7 @@ import (
 	"github.com/lgldsilva/updash/internal/cleaner"
 	"github.com/lgldsilva/updash/internal/elevate"
 	"github.com/lgldsilva/updash/internal/model"
+	"github.com/lgldsilva/updash/internal/platform"
 	"github.com/lgldsilva/updash/internal/scanner"
 	"github.com/lgldsilva/updash/internal/updater"
 )
@@ -21,6 +22,7 @@ import (
 func TestMain(m *testing.M) {
 	_ = os.Unsetenv("UPDASH_HOLD") // the host may hold packages; tests set their own
 	detectPlatform = func() model.PlatformInfo { return model.PlatformInfo{OS: "linux", Distro: "ubuntu"} }
+	readRebootStatus = func() platform.RebootStatus { return platform.RebootStatus{} }
 	runSelection = func(context.Context, model.PlatformInfo, scanner.Selection) []*model.SourceSummary {
 		panic(unmocked("runSelection"))
 	}

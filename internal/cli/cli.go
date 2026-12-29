@@ -186,6 +186,7 @@ func RunCheck(ctx context.Context, cfg Config) error {
 	if cfg.JSON {
 		rep := BuildCheckReport(updates, cleanup)
 		rep.Platform = platformLabel(detectPlatform())
+		rep.RebootPending = rebootReport(cfg, plat, sel)
 		if elapsed > 0 {
 			rep.ElapsedMS = elapsed.Milliseconds()
 		}
@@ -205,6 +206,7 @@ func RunCheck(ctx context.Context, cfg Config) error {
 	if elapsed > 0 {
 		fmt.Printf("⏱ scan %s\n", elapsed)
 	}
+	printReboot(cfg, plat, sel)
 	if code := ExitCodeForSummaries(cfg, updates, cleanup); code != 0 {
 		if code == 2 {
 			return &ExitError{Code: 2, Err: fmt.Errorf("scan contains errors or unverified sources")}
@@ -224,6 +226,7 @@ func RunUpdate(ctx context.Context, cfg Config) (int, int, error) {
 	if err != nil {
 		return 0, 0, err
 	}
+	defer printReboot(cfg, plat, sel)
 	fmt.Printf(msgScanning, platformLabel(plat))
 	updates, _, _ := scanPhase(ctx, plat, sel)
 	return runUpdateFromScan(ctx, updatePass{plat: plat, sel: sel, cfg: scopedConfig(cfg, sel)}, updates)
@@ -478,6 +481,7 @@ func RunAll(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	defer printReboot(cfg, plat, updSel)
 	uok, ufail, updates, uerr := runAllUpdate(ctx, cfg, plat, updSel)
 	if isFatalErr(uerr) {
 		return uerr
