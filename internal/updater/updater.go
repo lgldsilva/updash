@@ -44,6 +44,9 @@ func ExecutePreparedBatch(ctx context.Context, batch *PreparedUpdateBatch, opts 
 	if batch == nil || len(batch.items) == 0 {
 		return nil
 	}
+	if results, handled := executeWithHolds(ctx, batch, opts); handled {
+		return results
+	}
 	items, plans := batch.items, batch.plans
 	switch batch.category {
 	case model.CatBrew:
@@ -489,7 +492,7 @@ func batchMarkAll(items []*model.Item, single *Result) []*Result {
 		if single.Success {
 			it.Status = model.StatusDone
 		} else {
-			it.Status = model.StatusError
+			it.Status = statusAfterFailure(single.Error)
 		}
 	}
 	return results
@@ -531,10 +534,19 @@ func failedBatch(items []*model.Item, err error) []*Result {
 func failedBatchWithOutput(items []*model.Item, errText, output string) []*Result {
 	results := make([]*Result, len(items))
 	for i, item := range items {
-		item.Status = model.StatusError
+		item.Status = statusAfterFailure(errText)
 		results[i] = &Result{Item: item, Error: errText, Output: output}
 	}
 	return results
+}
+
+// statusAfterFailure keeps an item outdated when nothing ran on purpose to
+// protect a held package; anything else is an error.
+func statusAfterFailure(errText string) model.Status {
+	if strings.HasPrefix(errText, "⊘ "+holdReasonPrefix) {
+		return model.StatusOutdated
+	}
+	return model.StatusError
 }
 
 func runElevatedCmd(ctx context.Context, item *model.Item, opts Options, name string, args ...string) *Result {

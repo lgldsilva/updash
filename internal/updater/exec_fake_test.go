@@ -21,6 +21,7 @@ import (
 const fakeExecEnv = "UPDASH_UPDATER_FAKE_EXEC"
 
 func TestMain(m *testing.M) {
+	_ = os.Unsetenv("UPDASH_HOLD") // the host may hold packages; tests set their own
 	if os.Getenv(fakeExecEnv) == "1" {
 		fmt.Fprintf(os.Stderr, "unmocked command in updater tests: %s\n", strings.Join(os.Args[1:], " "))
 		os.Exit(127)

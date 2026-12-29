@@ -146,6 +146,8 @@ func (s *State) renderItemStyled(item *model.Item) string {
 			)
 		}
 		return joinRow(parts...)
+	case model.StatusHeld:
+		return renderHeldRow(item, m)
 	case model.StatusError:
 		return joinRow(
 			bold.Render(namePlain),
@@ -188,6 +190,28 @@ func (s *State) renderItemStyled(item *model.Item) string {
 	default:
 		return bold.Render(namePlain)
 	}
+}
+
+// renderHeldRow shows the version being skipped and what holds the item.
+func renderHeldRow(item *model.Item, m layoutMetrics) string {
+	state := "held"
+	if item.AvailableVer != "" {
+		state += " " + item.AvailableVer
+	}
+	parts := []string{
+		VerCurrentStyle.Render(padRight(item.Name, m.name)),
+		lipgloss.NewStyle().Render(tuiIndent),
+		VerCurrentStyle.Render(padRight(item.CurrentVer, m.ver)),
+		VerArrowStyle.Render(" → "),
+		VerCurrentStyle.Render(padRight(state, m.ver)),
+	}
+	if m.note > 0 {
+		parts = append(parts,
+			lipgloss.NewStyle().Render(tuiIndent),
+			VerCurrentStyle.Render(truncatePlain("("+item.HoldReason+")", m.note)),
+		)
+	}
+	return joinRow(parts...)
 }
 
 func (s *State) renderCleanupItemStyled(item *model.Item) string {

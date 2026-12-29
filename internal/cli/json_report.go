@@ -17,9 +17,13 @@ type CheckReport struct {
 	Errors     int          `json:"errors"`
 	Unverified int          `json:"unverified"`
 	Info       int          `json:"info"`
+	Held       int          `json:"held"`
 	Problems   []ReportItem `json:"problems,omitempty"`
 	Updates    []ReportItem `json:"updates"`
 	Cleanup    []ReportItem `json:"cleanup"`
+	// HeldPackages would be updated but are kept back by UPDASH_HOLD or by
+	// the package manager's own hold. They are not in Updates or Outdated.
+	HeldPackages []ReportItem `json:"held_packages,omitempty"`
 	// CheckedOnUpdate lists installed items with no freshness channel whose
 	// idempotent update command still runs on --update. They are informational,
 	// not unverified sources, so they stay out of Problems.
@@ -41,6 +45,7 @@ type ReportItem struct {
 	PackageID   string `json:"package_id,omitempty"`
 	Prefix      string `json:"prefix,omitempty"` // npm prefix for non-default-prefix items
 	RemoveCount int    `json:"remove_count,omitempty"`
+	HoldReason  string `json:"hold_reason,omitempty"`
 }
 
 // ReportSource summarizes one scanner category.
@@ -53,6 +58,7 @@ type ReportSource struct {
 	Errors     int    `json:"errors"`
 	Unverified int    `json:"unverified"`
 	Info       int    `json:"info"`
+	Held       int    `json:"held"`
 }
 
 // BuildCheckReport aggregates scan results into a stable JSON structure.
@@ -67,6 +73,10 @@ func BuildCheckReport(updates, cleanup []*model.SourceSummary) CheckReport {
 	rep.Cleanable = appendStatusItems(&rep.Cleanup, &rep.Sources, cleanup, model.StatusCleanCandidate, "cleanup")
 	rep.Errors, rep.Unverified = appendProblems(&rep.Problems, updates, cleanup)
 	rep.Info = countStatus(model.StatusInfo, updates, cleanup)
+	for _, it := range collectHeld(updates, "") {
+		rep.HeldPackages = append(rep.HeldPackages, itemToReport(it))
+	}
+	rep.Held = len(rep.HeldPackages)
 	rep.CheckedOnUpdate = checkedOnUpdateItems(updates, cleanup)
 	return rep
 }
@@ -194,6 +204,7 @@ func appendStatusItems(
 			Errors:     s.ErrorCount,
 			Unverified: s.Unverified,
 			Info:       s.Info,
+			Held:       s.Held,
 		})
 		total += n
 	}
@@ -228,6 +239,7 @@ func itemToReport(it *model.Item) ReportItem {
 		PackageID:   it.PackageID,
 		Prefix:      it.Prefix,
 		RemoveCount: it.RemoveCount,
+		HoldReason:  it.HoldReason,
 	}
 }
 

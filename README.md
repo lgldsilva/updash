@@ -140,7 +140,7 @@ get silence.
 | `--strict` | Non-zero exit if anything remains outdated/cleanable |
 | `--skip-password` | Skip sudo-needing batches; in `--clean`, items that need sudo are omitted with a warning when passwordless sudo is unavailable (exit code unchanged) |
 | `--skip-auto-upgrade` | Skip release self-update on startup (also suppresses the end-of-run release notice) |
-| `--env-defaults` | Print effective `UPDASH_*` retention vars |
+| `--env-defaults` | Print effective `UPDASH_*` retention and hold vars |
 | `--upgrade` | Self-update from latest release |
 
 ### `--only <category>`
@@ -205,6 +205,7 @@ the exit. The cleanup confirmation lists every item and scrolls.
 |--------|---------|
 | `ok` | Affirmatively verified as up to date |
 | `outdated` | An update is available |
+| `held` | An update is available (or, for an agent without a version check, possible), but you keep it back (see [Holding packages](#holding-packages)) — listed, never updated, not counted as outdated |
 | `error` | The check failed |
 | `unverified` | The source could not establish a trustworthy state — **skipped by mutation, listed visibly**. A failing `gcloud components list`, `gh extension list` or `checkupdates` probe lands here |
 | `info` | Informational: a shadowed install, an AUR flag or an upstream release ahead, or no affirmative freshness check was possible |
@@ -231,7 +232,61 @@ updash --check --json | jq '.outdated, .cleanable'
 updash --check --json --strict
 # exit 2 when the scan itself is inconclusive:
 updash --check --json | jq '.errors, .unverified, .info'
+# updates you are holding back, and why:
+updash --check --json | jq '.held_packages[]? | {name, current, available, hold_reason}'
 ```
+
+Held packages are counted in `held` (total and per source), not in `outdated`,
+and do not change the exit code, with or without `--strict`.
+
+## Holding packages
+
+`UPDASH_HOLD` lists packages updash must never update by itself. It is empty by
+default. For a cron job, set it in the crontab, before the entry:
+
+```sh
+UPDASH_HOLD=apt:nvidia-*,apt:linux-*,docker-ce
+```
+
+- Entries are separated by commas. Each one is a glob (`*`, `?`, `[a-z]`,
+  `[^a-z]`), matched against the whole name or package ID, case-sensitive.
+  `*` also matches `/`, so `*codex*` holds `@openai/codex`.
+- `category:glob` limits the entry to one update category (the names of
+  `--only`, plus `gh-ext`). Without a prefix it applies to all of them.
+- A name with spaces needs its category: `agent:Claude Code`.
+- A malformed glob, an unknown category, braces, `;` or a stray space is an error: updash exits with code 2
+  before scanning.
+- Packages held with `apt-mark hold` or `snap refresh --hold` are respected
+  without any configuration.
+
+Held packages stay in `--check` and in the TUI with the new version and what
+holds them. They are never part of `--update`, `--all` or update-all, and the
+report after an update does not count them as failed or still outdated. To
+update one, remove the entry (or run `apt-mark unhold`).
+
+A package that is not held itself but was skipped to protect a held one is
+reported as such. It is not a failure, but it is still outdated, so
+`--update --strict` exits non-zero.
+
+An entry without a category applies everywhere, so these managers use the
+commands below even when nothing of theirs is held.
+
+| Manager | How the held package is kept out |
+|---------|----------------------------------|
+| apt | Not named. The install is simulated first (`apt-get -s`); packages that would change a held one are skipped, the rest is updated |
+| dnf/yum, pacman/yay | `--exclude=` / `--ignore`. If another package requires the new version of a held one, the manager may refuse the whole transaction; that is reported as a failure |
+| apk | `--ignore`, after a `--simulate` run. If a held package would still change, nothing is updated. Needs apk-tools 2.12 or newer |
+| zypper | There is no exclusion for one run. If a held package has an update, the whole category is refused; `zypper addlock <name>` lets the others update |
+| flatpak | The other apps are named. Runtimes and extensions are not listed by the scan, so before updating, the pending ones are checked: if a held one is among them, no app is updated |
+| snap, pipx, `gup`, rustup, cargo | The other packages are named one by one. If they cannot be named, the category is refused |
+| brew | Not named. Formulas that depend on a held outdated one are skipped |
+| gh extensions | Updated all at once, so an entry that matches one extension holds them all, as does any `gh-ext:` entry |
+| mas, winget, choco, scoop, npm, pnpm, bun, OpenCode plugins, AI agents | Not named. Dependencies these managers may pull in are not checked |
+
+An AI agent and its npm, pnpm or bun package are held together. The same program
+installed by another manager (for example a brew formula) needs its own entry.
+Cleanup is not affected. A manager that updates by itself, such as snapd, is
+outside updash's control.
 
 ## What it covers
 
@@ -249,6 +304,7 @@ updash --env-defaults
 
 | Variable | Default | Used for |
 |----------|---------|----------|
+| `UPDASH_HOLD` | empty | Packages never updated, comma-separated `[category:]glob` (see [Holding packages](#holding-packages)) |
 | `UPDASH_DOCKER_IMAGE_MAX_AGE` | `336h` | `docker image prune` |
 | `UPDASH_DOCKER_BUILDER_MODE` | `age` | `age` = `until=<max>`; **`all`** = `builder prune -af` (no until) |
 | `UPDASH_DOCKER_BUILDER_MAX_AGE` | `336h` | builder prune `until=` (**only when mode=`age`**) |

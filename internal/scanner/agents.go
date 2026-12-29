@@ -776,6 +776,9 @@ func applyInfraLatest(ctx context.Context, it *model.Item, t infraTool) {
 	if latest != "" {
 		it.AvailableVer = latest
 	}
+	if t.latest == infraLatestGhExt {
+		it.Details = ghExtensionNames(string(out))
+	}
 }
 
 // InfraUpdateCommand returns the upgrade command for an AI-infra tool

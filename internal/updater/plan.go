@@ -42,6 +42,7 @@ type PreparedUpdateBatch struct {
 	category model.Category
 	items    []*model.Item
 	plans    []CommandPlan
+	hold     holdSet
 }
 
 func (b *PreparedUpdateBatch) Category() model.Category { return b.category }
@@ -57,7 +58,7 @@ func (b *PreparedUpdateBatch) Subset(items []*model.Item) (*PreparedUpdateBatch,
 	}
 	selected := validItems(items)
 	if len(selected) == 0 {
-		return &PreparedUpdateBatch{category: b.category}, nil
+		return &PreparedUpdateBatch{category: b.category, hold: b.hold}, nil
 	}
 	if len(b.items) != len(b.plans) {
 		return nil, fmt.Errorf("prepared update batch has mismatched items and plans")
@@ -79,18 +80,24 @@ func (b *PreparedUpdateBatch) Subset(items []*model.Item) (*PreparedUpdateBatch,
 		category: b.category,
 		items:    append([]*model.Item(nil), selected...),
 		plans:    clonePlans(selectedPlans),
+		hold:     b.hold,
 	}, nil
 }
 
 // PrepareUpdateBatch resolves a batch exactly once. The returned batch may be
 // inspected for dry-run/preflight and then passed unchanged to ExecutePreparedBatch.
+// Held items (StatusHeld) may be passed along: they are never planned, but the
+// plan and its execution then know what the other packages must not drag in.
 func PrepareUpdateBatch(ctx context.Context, cat model.Category, items []*model.Item) (*PreparedUpdateBatch, error) {
-	selected := validItems(items)
-	plans, err := planUpdateCommands(ctx, cat, selected)
+	selected, hold, err := splitHeld(cat, items)
 	if err != nil {
 		return nil, err
 	}
-	return &PreparedUpdateBatch{category: cat, items: append([]*model.Item(nil), selected...), plans: clonePlans(plans)}, nil
+	plans, err := planUpdateCommands(ctx, cat, selected, hold)
+	if err != nil {
+		return nil, err
+	}
+	return &PreparedUpdateBatch{category: cat, items: append([]*model.Item(nil), selected...), plans: clonePlans(plans), hold: hold}, nil
 }
 
 func clonePlans(plans []CommandPlan) []CommandPlan {
@@ -111,11 +118,15 @@ func clonePlans(plans []CommandPlan) []CommandPlan {
 func PlanUpdateCommands(cat model.Category, items []*model.Item) ([]CommandPlan, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultPlanTimeout)
 	defer cancel()
-	return planUpdateCommands(ctx, cat, validItems(items))
+	selected, hold, err := splitHeld(cat, items)
+	if err != nil {
+		return nil, err
+	}
+	return planUpdateCommands(ctx, cat, selected, hold)
 }
 
-func planUpdateCommands(ctx context.Context, cat model.Category, items []*model.Item) ([]CommandPlan, error) {
-	plans, err := planCategory(ctx, cat, items)
+func planUpdateCommands(ctx context.Context, cat model.Category, items []*model.Item, hold holdSet) ([]CommandPlan, error) {
+	plans, err := planCategory(ctx, cat, items, hold)
 	if err == nil && geteuid() == 0 {
 		// Root needs no sudo, and root containers (Alpine, Debian, Fedora)
 		// often do not ship it: "sudo apt-get" would fail with "not found".
@@ -126,12 +137,15 @@ func planUpdateCommands(ctx context.Context, cat model.Category, items []*model.
 	return plans, err
 }
 
-func planCategory(ctx context.Context, cat model.Category, items []*model.Item) ([]CommandPlan, error) {
+func planCategory(ctx context.Context, cat model.Category, items []*model.Item, hold holdSet) ([]CommandPlan, error) {
 	items = validItems(items)
 	if len(items) == 0 {
 		return nil, nil
 	}
 
+	if plan, ok := holdPlanners[cat]; ok && hold.active() {
+		return plan(ctx, items, hold)
+	}
 	if plan, ok := categoryPlanners[cat]; ok {
 		return plan(ctx, items)
 	}

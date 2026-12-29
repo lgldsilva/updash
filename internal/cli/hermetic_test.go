@@ -19,6 +19,7 @@ import (
 // upgrading or probing sudo on the host running `go test`, so TestMain swaps
 // every side-effecting hook for a panic (or a host-independent default).
 func TestMain(m *testing.M) {
+	_ = os.Unsetenv("UPDASH_HOLD") // the host may hold packages; tests set their own
 	detectPlatform = func() model.PlatformInfo { return model.PlatformInfo{OS: "linux", Distro: "ubuntu"} }
 	runSelection = func(context.Context, model.PlatformInfo, scanner.Selection) []*model.SourceSummary {
 		panic(unmocked("runSelection"))

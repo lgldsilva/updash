@@ -132,6 +132,7 @@ func disableMocks() {
 // strict mock; disableMocks restores the strict mock too, never real exec.
 // Tests that exercise the real runner call spawn/run helpers directly.
 func TestMain(m *testing.M) {
+	_ = os.Unsetenv("UPDASH_HOLD") // the host may hold packages; tests set their own
 	defaultExecCommand = mockExecCommand
 	defaultExecCombined = mockExecCommand
 	defaultExecCommandEnv = func(ctx context.Context, _ []string, name string, args ...string) ([]byte, error) {

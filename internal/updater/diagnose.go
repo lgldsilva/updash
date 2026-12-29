@@ -15,6 +15,8 @@ const (
 	KindNeedsPassword
 	KindManualOnly
 	KindFailed
+	// KindHoldBlocked was not attempted because it would change a held package.
+	KindHoldBlocked
 )
 
 const disabledCaskReason = "cask desabilitado no brew — nada a atualizar até reativação (brew outdated segue listando)"
@@ -25,6 +27,9 @@ func ClassifyItem(item *model.Item, result *Result) (ItemKind, string) {
 		return KindOK, ""
 	}
 	errMsg, out := resultTexts(result)
+	if IsHoldBlocked(result) {
+		return KindHoldBlocked, strings.TrimPrefix(errMsg, "⊘ ")
+	}
 	if reason, ok := manualOnlyReason(item, errMsg); ok {
 		return KindManualOnly, reason
 	}
