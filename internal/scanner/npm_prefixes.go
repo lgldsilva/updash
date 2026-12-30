@@ -81,6 +81,10 @@ func npmGlobalRootExists(prefix string) bool {
 	return false
 }
 
+// SameDir is the exported form of sameDir for the planner: an npm prefix
+// that is the active one through a symlink must not read as "other".
+func SameDir(a, b string) bool { return sameDir(a, b) }
+
 // sameDir compares two paths after symlink resolution so an ~/.npm-global
 // symlink pointing at the active prefix is not scanned twice.
 func sameDir(a, b string) bool {

@@ -41,7 +41,7 @@ var categoryPlanners = map[model.Category]categoryPlanner{
 	model.CatNvm:             planNvm,
 	model.CatOmz:             func(context.Context, []*model.Item) ([]CommandPlan, error) { return omzGlobalPlan() },
 	model.CatGHExt:           globalPlanner("gh", false, "extension", commandUpgrade, "--all"),
-	model.CatAgent:           itemsOnly(agentPlans),
+	model.CatAgent:           agentPlans,
 	model.CatAI:              itemsOnly(infraPlans),
 }
 

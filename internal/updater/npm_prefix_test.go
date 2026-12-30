@@ -64,7 +64,7 @@ func TestCrushUpgradePlan_BinaryMissing(t *testing.T) {
 // the generic npm-managed fallback).
 func TestAgentPlans_CrushUsesPrefixHook(t *testing.T) {
 	withCrushBinary(t, "/usr/local/bin/crush", "/home/u/.npm-global/lib/node_modules/@charmland/crush/run-crush.js")
-	plans, err := agentPlans([]*model.Item{{Name: "Crush", Category: model.CatAgent, Status: model.StatusOutdated}})
+	plans, err := agentPlans(context.Background(), []*model.Item{{Name: "Crush", Category: model.CatAgent, Status: model.StatusOutdated}})
 	if err != nil {
 		t.Fatal(err)
 	}
