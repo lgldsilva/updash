@@ -2,10 +2,14 @@ package tui
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/lgldsilva/updash/internal/cleaner"
 	"github.com/lgldsilva/updash/internal/elevate"
 	"github.com/lgldsilva/updash/internal/model"
+	"github.com/lgldsilva/updash/internal/scanner"
 	"github.com/lgldsilva/updash/internal/updater"
 )
 
@@ -208,4 +212,84 @@ func (s *State) MarkItemCleaning(source SourceIdentity, item ItemIdentity) {
 	if it, ok := findLiveItem(s.CleanItems, source, item); ok && it.Status == model.StatusCleanCandidate {
 		it.Status = model.StatusCleaning
 	}
+}
+
+// retryKey is scoped to one summary. Prefix "" identifies the ambient
+// npm install, distinct from each explicit legacy prefix.
+type retryKey struct {
+	ItemIdentity
+	prefix string
+}
+
+// uniqueRetryItems leaves duplicate keys mapped to nil. Both inventories
+// must agree on a unique row before we can move a checkbox or the cursor.
+func uniqueRetryItems(sum *model.SourceSummary) map[retryKey]*model.Item {
+	index := make(map[retryKey]*model.Item, len(sum.Items))
+	for _, it := range sum.Items {
+		id := itemIdentityFor(it, sum.Category)
+		if id.PackageID != "" {
+			id.Name = ""
+		} else if id.Name == "" {
+			continue
+		}
+		key := retryKey{id, it.Prefix}
+		if _, seen := index[key]; seen {
+			index[key] = nil
+		} else {
+			index[key] = it
+		}
+	}
+	return index
+}
+
+// A cleanup selection approves exact targets, independent of scan order.
+func sameTargetSet(a, b []string) bool {
+	if slices.Equal(a, b) {
+		return true
+	}
+	set := func(values []string) map[string]struct{} {
+		out := make(map[string]struct{}, len(values))
+		for _, value := range values {
+			out[value] = struct{}{}
+		}
+		return out
+	}
+	return maps.Equal(set(a), set(b))
+}
+
+// carryRetrySelections returns the replacement for the focused row and
+// the number of dropped selections not already explained in the log.
+func (s *State) carryRetrySelections(old, fresh *model.SourceSummary, cursor *model.Item) (*model.Item, int) {
+	lost := 0
+	for _, it := range old.Items {
+		if it.Selected {
+			lost++
+		}
+	}
+	var focus *model.Item
+	next := uniqueRetryItems(fresh)
+	for key, prev := range uniqueRetryItems(old) {
+		it := next[key]
+		if prev == nil || it == nil {
+			continue
+		}
+		if prev == cursor {
+			focus = it
+		}
+		if !prev.Selected || !isSelectableStatus(it.Status) {
+			continue
+		}
+		lost--
+		it.Selected = s.restoreRetrySelection(old, prev, it)
+	}
+	return focus, lost
+}
+
+func (s *State) restoreRetrySelection(source *model.SourceSummary, prev, next *model.Item) bool {
+	if !scanner.IsCleanupCategory(source.Category) ||
+		(sameTargetSet(prev.Paths, next.Paths) && sameTargetSet(prev.Details, next.Details)) {
+		return true
+	}
+	s.AddLog(singleLine(fmt.Sprintf("%s — %s deselected after re-check: cleanup targets changed", source.Label, next.Name)), false)
+	return false
 }

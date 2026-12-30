@@ -43,6 +43,12 @@ func MergeSummary(list []*model.SourceSummary, sum *model.SourceSummary) []*mode
 // per source for incremental progress, so it orchestrates the sources itself
 // (bounded by maxConcurrentScans) instead of the CLI's unbounded RunAll.
 func (s *State) startScan() tea.Cmd {
+	// After Y the elevation probe still needs the current generation.
+	if s.ConfirmCmd != nil {
+		s.LastSummary = "⚠ Refresh skipped — confirmed action pending"
+		s.AddLog(s.LastSummary, false)
+		return nil
+	}
 	// A rescan while an update/clean batch is running would swap the very
 	// summaries those workers are mutating — refuse it with a visible hint.
 	if s.Scanning || s.Updating || s.Cleaning || s.Program == nil {
@@ -132,4 +138,23 @@ func rescanCategory(ctx context.Context, plat model.PlatformInfo, program Sender
 			Rescan:     true,
 		})
 	}
+}
+
+// retrySource runs on a worker. Several cache scanners share a category,
+// so a category rescan would also probe unrelated sources.
+func (env workerEnv) retrySource(source SourceIdentity) *model.SourceSummary {
+	var match scanner.Source
+	for _, src := range seams.EnabledSources(env.platform, scanner.IsCleanupCategory(source.Category)) {
+		if src.Category() != source.Category || src.Label() != source.Label {
+			continue
+		}
+		if match != nil {
+			return nil // no unique source
+		}
+		match = src
+	}
+	if match == nil || env.ctx.Err() != nil {
+		return nil
+	}
+	return seams.ScanSource(env.ctx, match, env.platform)
 }

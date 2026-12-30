@@ -97,6 +97,8 @@ type State struct {
 	// QuitPending means the user pressed q during a cleanup: exit after it.
 	QuitPending bool
 
+	retry *model.SourceSummary // live F5 target, owned by the event loop
+
 	// Scan progress
 	ScanTotal int
 	ScanDone  int

@@ -20,6 +20,13 @@ type ScanSourceDoneMsg struct {
 	Rescan     bool
 }
 
+// SourceRetryDoneMsg completes an F5 scan in one event. No key can
+// intervene between replacing the rows and restoring the cursor.
+type SourceRetryDoneMsg struct {
+	Generation uint64
+	Summary    *model.SourceSummary
+}
+
 // ScanFinishedMsg is sent when all sources have been scanned.
 type ScanFinishedMsg struct {
 	Generation uint64

@@ -49,6 +49,7 @@ const (
 	KeyConfirm
 	KeyCancel
 	KeyPasswordSubmit
+	KeyRetrySource
 )
 
 var keyActions = map[string]KeyAction{
@@ -66,9 +67,10 @@ var keyActions = map[string]KeyAction{
 	"u":      KeyUpdateSelected, "U": KeyUpdateSelected,
 	"c": KeyCleanSelected, "C": KeyCleanSelected,
 	"r": KeyRefresh, "R": KeyRefresh,
-	"?": KeyHelp,
-	"/": KeyFilter,
-	"q": KeyQuit, "Q": KeyQuit, // "ctrl+c" is handled at the top of HandleKey
+	"f5": KeyRetrySource, // re-check only the source under the cursor
+	"?":  KeyHelp,
+	"/":  KeyFilter,
+	"q":  KeyQuit, "Q": KeyQuit, // "ctrl+c" is handled at the top of HandleKey
 }
 
 var tabKeys = map[string]model.TabID{
@@ -192,6 +194,7 @@ func (s *State) cancelOperation() {
 	s.Cleaning = false
 	s.OperationLabel = ""
 	s.LastSummary = "Cancelled"
+	s.retry = nil // a cancelled re-check must never complete later
 	// Invalidate before any worker can enqueue its final message.
 	s.nextGeneration()
 	s.AddLog("Operation cancelled by user", false)

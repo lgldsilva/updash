@@ -11,6 +11,7 @@ import (
 const (
 	fmtProgressCount = "  %d/%d"
 	hintRefresh      = "[R] refresh"
+	hintRetry        = "[F5] re-check source"
 )
 
 func (s *State) pageTitle() string {
@@ -235,7 +236,6 @@ func (s *State) renderFooter() string {
 			"[Space] toggle",
 			"[U] update",
 			"[A] all",
-			hintRefresh,
 		}
 	case model.TabCleanup:
 		hints = []string{
@@ -243,14 +243,17 @@ func (s *State) renderFooter() string {
 			"[Space] toggle",
 			"[C] clean",
 			"[A] all",
-			hintRefresh,
 		}
 	case model.TabLogs:
 		hints = []string{
 			"[↑↓] scroll",
-			hintRefresh,
 		}
 	}
+	// F5 is offered next to R only while it has something to repeat.
+	if s.retryHintShown() {
+		hints = append(hints, hintRetry)
+	}
+	hints = append(hints, hintRefresh)
 
 	if sel := s.SelectedCount(); sel > 0 && (s.ActiveTab == model.TabUpdates || s.ActiveTab == model.TabCleanup) {
 		hints = append(hints, fmt.Sprintf("[%d selected]", sel))

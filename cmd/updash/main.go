@@ -262,6 +262,9 @@ func (m *bubbleModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onTick()
 	case tui.ScanSourceDoneMsg:
 		return m.onScanSourceDone(msg)
+	case tui.SourceRetryDoneMsg:
+		m.state.FinishSourceRetry(msg)
+		return m, nil
 	case tui.ScanFinishedMsg:
 		return m.onScanFinished(msg)
 	case tui.UpdateBatchDoneMsg:
