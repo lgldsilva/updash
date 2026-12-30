@@ -107,7 +107,7 @@ func TestResolveRegistryLatestFrom_OpenCodeV2IgnoresV1Package(t *testing.T) {
 		Name: "OpenCode", Category: model.CatAgent, Status: model.StatusInfo,
 		PackageID: OpenCodePackageV2, CurrentVer: "2.0.24",
 	}
-	resolveRegistryLatestFrom(context.Background(), []*model.Item{it}, agentCatalog(), map[string]bool{OpenCodePackageV1: true})
+	resolveRegistryLatestFrom(context.Background(), []*model.Item{it}, agentCatalog(), nil)
 	if it.Status != model.StatusOutdated || it.AvailableVer != "2.0.30" {
 		t.Fatalf("v2 standalone must be flagged from @opencode/cli, got %+v", it)
 	}
@@ -148,7 +148,7 @@ func TestApplyNpmOutdated_FailureDoesNotMarkFresh(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected probe error")
 			}
-			markNpmManagedUnverified([]*model.Item{it}, installed, err)
+			markNpmManagedUnverified([]*model.Item{it}, installed, err, map[*model.Item]bool{it: true})
 			if it.Status != model.StatusUnverified || it.Error == "" {
 				t.Fatalf("managed agent must stay unverified: %+v", it)
 			}
@@ -168,7 +168,7 @@ func TestApplyNpmOutdated_EmptySuccessMarksFresh(t *testing.T) {
 			if err := applyNpmOutdatedToAgents(context.Background(), []*model.Item{it}, agentCatalog(), installed); err != nil {
 				t.Fatal(err)
 			}
-			markNpmManagedFresh([]*model.Item{it}, installed)
+			markNpmManagedFresh([]*model.Item{it}, installed, map[*model.Item]bool{it: true})
 			if it.Status != model.StatusOK {
 				t.Fatalf("empty outdated payload must mark fresh: %+v", it)
 			}
