@@ -99,7 +99,7 @@ func (s *State) FinishSourceRetry(msg SourceRetryDoneMsg) {
 	}
 
 	cursor := s.cursorItem()
-	focus, lost := carryRetrySelections(old, fresh, cursor)
+	focus, lost := s.carryRetrySelections(old, fresh, cursor)
 	// Enter can open the focused row while the probe is running. The
 	// overlay owns input until closed, so its cursor cannot move away.
 	if s.ShowDetail && slices.Contains(old.Items, s.DetailItem) {

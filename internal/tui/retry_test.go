@@ -212,7 +212,7 @@ func TestRetrySelectionsRejectUnsafeMatches(t *testing.T) {
 		{Name: "held", Status: model.StatusHeld}, {Status: model.StatusOutdated},
 		{Name: "after", PackageID: "id", Status: model.StatusOutdated},
 	}}
-	focus, lost := carryRetrySelections(old, fresh, old.Items[4])
+	focus, lost := new(State).carryRetrySelections(old, fresh, old.Items[4])
 	if lost != 4 || focus != fresh.Items[4] {
 		t.Fatalf("lost=%d, focus=%v", lost, focus)
 	}
@@ -232,7 +232,7 @@ func TestRetrySelectionsByPrefix(t *testing.T) {
 		if reverse {
 			fresh.Items[0], fresh.Items[1] = legacy, active
 		}
-		_, lost := carryRetrySelections(old, fresh, nil)
+		_, lost := new(State).carryRetrySelections(old, fresh, nil)
 		want := name != "" && prefix != ""
 		return !active.Selected && legacy.Selected == want && (lost == 0) == want
 	}

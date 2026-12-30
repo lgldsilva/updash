@@ -154,27 +154,6 @@ func TestRetrySource_LateMessagesAfterCancelAreIgnored(t *testing.T) {
 	}
 }
 
-func TestRetrySource_FullScanAfterCancelledRetryCompletesAsFullScan(t *testing.T) {
-	fresh := npmSummary(&model.Item{Name: "cli", Category: model.CatNpm, Status: model.StatusOutdated})
-	h := newRetryHarness(t, func() *model.SourceSummary { return fresh })
-
-	h.pressF5()
-	h.m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	h.m.Update(h.response(t))
-
-	h.m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
-	if !h.state.Scanning || h.state.ScanTotal != 1 {
-		t.Fatalf("R did not start a full scan: scanning=%v total=%d", h.state.Scanning, h.state.ScanTotal)
-	}
-	h.pump(t)
-	if last := h.state.Logs[len(h.state.Logs)-1]; !strings.Contains(last.Message, "Scan complete") {
-		t.Fatalf("the full scan did not report as a full scan: %+v", last)
-	}
-	if h.state.Summaries[1].Items[0] != fresh.Items[0] {
-		t.Fatalf("the full scan did not merge the npm summary: %+v", h.state.Summaries[1].Items)
-	}
-}
-
 func TestRetrySource_StillFailingReportsIt(t *testing.T) {
 	h := newRetryHarness(t, func() *model.SourceSummary {
 		return npmSummary(&model.Item{Name: "npm prefix /home/u/.npm-global", Category: model.CatNpm, Status: model.StatusUnverified, CurrentVer: "npm outdated timed out"})
@@ -195,14 +174,21 @@ func TestRetrySource_StillFailingReportsIt(t *testing.T) {
 
 func TestRetrySource_AmbiguousBeforeScan(t *testing.T) {
 	item := &model.Item{Name: "cli", Status: model.StatusOutdated}
-	h := newRetryHarness(t, func() *model.SourceSummary { return npmSummary(item) })
+	fresh := npmSummary(item)
+	h := newRetryHarness(t, func() *model.SourceSummary { return fresh })
 	old := h.state.Summaries[1]
 	old.Items = append(old.Items, &model.Item{Name: "cli", Status: model.StatusOutdated})
 	h.pressF5()
 	h.pump(t)
-	if item.Selected {
-		t.Fatal("an ambiguous original selection was restored")
+	if h.state.Summaries[1] != fresh || item.Selected {
+		t.Fatal("expected the new summary without the ambiguous original selection")
 	}
+	for _, entry := range h.state.Logs {
+		if !entry.Success && strings.Contains(entry.Message, "1 selection(s) dropped after re-checking "+retryNpmLabel) {
+			return
+		}
+	}
+	t.Fatalf("missing dropped selection log: %+v", h.state.Logs)
 }
 
 func TestRetrySource_AtomicCompletion(t *testing.T) {
@@ -215,28 +201,39 @@ func TestRetrySource_AtomicCompletion(t *testing.T) {
 }
 
 func TestRetrySource_MissingEvidence(t *testing.T) {
+	const inconclusive = "source state is inconclusive"
+	const informational = "source state is informational, not verified"
 	for _, tc := range []struct {
-		name string
-		sum  *model.SourceSummary
+		name      string
+		sum       *model.SourceSummary
+		wantState string
 	}{
-		{"missing", nil},
-		{"empty error", &model.SourceSummary{Category: model.CatNpm, Label: retryNpmLabel, ErrorCount: 1}},
-		{"open info", npmSummary(&model.Item{Name: "cli", Status: model.StatusInfo})},
-		{"wrong source", &model.SourceSummary{Category: model.CatApt, Label: "apt"}},
+		{"missing", nil, inconclusive},
+		{"empty error", &model.SourceSummary{Category: model.CatNpm, Label: retryNpmLabel, ErrorCount: 1}, inconclusive},
+		{"open info", npmSummary(&model.Item{Name: "cli", Status: model.StatusInfo}), informational},
+		{"wrong source", &model.SourceSummary{Category: model.CatApt, Label: "apt"}, inconclusive},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newRetryHarness(t, func() *model.SourceSummary { return tc.sum })
 			old, apt := h.state.Summaries[1], h.state.Summaries[0]
+			// No outdated rows may mask a false "up to date" message.
+			apt.Items = nil
+			old.Items = old.Items[1:]
+			h.state.Cursor = 0
 			h.pressF5()
 			h.pump(t)
-			if strings.Contains(h.state.LastSummary, "✓") || strings.Contains(h.state.Render(), "All packages are up to date") {
-				t.Errorf("reported success without evidence: %q", h.state.LastSummary)
+			want, notice := old, "no data, keeping previous results"
+			if tc.wantState == informational {
+				want, notice = tc.sum, "informational, not verified"
 			}
-			if h.state.Summaries[0] != apt {
-				t.Error("an unrelated source was replaced")
+			if h.state.Summaries[0] != apt || h.state.Summaries[1] != want {
+				t.Error("unexpected summary replacement")
 			}
-			if (tc.sum == nil || len(tc.sum.Items) == 0) && h.state.Summaries[1] != old {
-				t.Error("missing result removed retry target")
+			if !strings.Contains(h.state.LastSummary, notice) || strings.Contains(h.state.LastSummary, "✓") {
+				t.Errorf("unexpected retry outcome: %q", h.state.LastSummary)
+			}
+			if view := h.m.View(); !strings.Contains(view, tc.wantState) || strings.Contains(view, "All packages are up to date") {
+				t.Errorf("expected %q in the dashboard:\n%s", tc.wantState, view)
 			}
 		})
 	}

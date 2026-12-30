@@ -2,10 +2,14 @@ package tui
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/lgldsilva/updash/internal/cleaner"
 	"github.com/lgldsilva/updash/internal/elevate"
 	"github.com/lgldsilva/updash/internal/model"
+	"github.com/lgldsilva/updash/internal/scanner"
 	"github.com/lgldsilva/updash/internal/updater"
 )
 
@@ -238,9 +242,24 @@ func uniqueRetryItems(sum *model.SourceSummary) map[retryKey]*model.Item {
 	return index
 }
 
-// carryRetrySelections returns the replacement for the focused row (if
-// any) and the number of selections that could not safely be restored.
-func carryRetrySelections(old, fresh *model.SourceSummary, cursor *model.Item) (*model.Item, int) {
+// A cleanup selection approves exact targets, independent of scan order.
+func sameTargetSet(a, b []string) bool {
+	if slices.Equal(a, b) {
+		return true
+	}
+	set := func(values []string) map[string]struct{} {
+		out := make(map[string]struct{}, len(values))
+		for _, value := range values {
+			out[value] = struct{}{}
+		}
+		return out
+	}
+	return maps.Equal(set(a), set(b))
+}
+
+// carryRetrySelections returns the replacement for the focused row and
+// the number of dropped selections not already explained in the log.
+func (s *State) carryRetrySelections(old, fresh *model.SourceSummary, cursor *model.Item) (*model.Item, int) {
 	lost := 0
 	for _, it := range old.Items {
 		if it.Selected {
@@ -257,10 +276,20 @@ func carryRetrySelections(old, fresh *model.SourceSummary, cursor *model.Item) (
 		if prev == cursor {
 			focus = it
 		}
-		if prev.Selected && isSelectableStatus(it.Status) {
-			it.Selected = true
-			lost--
+		if !prev.Selected || !isSelectableStatus(it.Status) {
+			continue
 		}
+		lost--
+		it.Selected = s.restoreRetrySelection(old, prev, it)
 	}
 	return focus, lost
+}
+
+func (s *State) restoreRetrySelection(source *model.SourceSummary, prev, next *model.Item) bool {
+	if !scanner.IsCleanupCategory(source.Category) ||
+		(sameTargetSet(prev.Paths, next.Paths) && sameTargetSet(prev.Details, next.Details)) {
+		return true
+	}
+	s.AddLog(singleLine(fmt.Sprintf("%s — %s deselected after re-check: cleanup targets changed", source.Label, next.Name)), false)
+	return false
 }
