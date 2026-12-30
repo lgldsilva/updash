@@ -84,9 +84,13 @@ func TestBatchAgentParity(t *testing.T) {
 			{"npm", "npm/lib", "npm"}, {"bun", bunGlobal, "bun"}, {"pnpm", pnpmGlobal, "pnpm"},
 			{"pnpm11", pnpm11, "pnpm"}, {"brew", "homebrew/bin", "brew"}, {"curl", ".opencode/bin", "curl"},
 			{"standalone", "standalone/bin", ""}, {"unknown", ".volta/bin", ""},
+			{"yarn", ".config/yarn/global", "npm"},
 		} {
 			t.Run(a.bin+"/"+layout.name, func(t *testing.T) {
 				globalAgentFixture(t, layout.root, a.pkg, a.bin)
+				if layout.name == "yarn" { // its global folder has a manifest, like a project
+					fixtureFile(t, os.Getenv("HOME")+"/"+layout.root+"/package.json", "{}")
+				}
 				want := a.bin + " " + a.cmd
 				if a.bin == "opencode" && layout.method == "" {
 					want = "" // manual on main
@@ -140,7 +144,7 @@ func assertNoAgentAction(t *testing.T) {
 
 func TestAgentProjectAndNpmOnly(t *testing.T) {
 	for _, tc := range []struct{ root, pkg, bin string }{
-		{"project", "@anthropic-ai/claude-code", "claude"}, {"project/" + bunGlobal, "opencode-ai", "opencode"}, {"project/" + pnpmGlobal, "opencode-ai", "opencode"},
+		{"project/" + bunGlobal, "opencode-ai", "opencode"}, {"project/" + pnpmGlobal, "opencode-ai", "opencode"},
 		{".local/share/pnpm/bin/global/5", "opencode-ai", "opencode"}, {bunGlobal, "@openai/codex", "codex"},
 	} {
 		t.Run(tc.root, func(t *testing.T) {
@@ -152,6 +156,18 @@ func TestAgentProjectAndNpmOnly(t *testing.T) {
 				t.Fatal(out)
 			}
 		})
+	}
+}
+
+func TestProjectBinOnPath(t *testing.T) {
+	globalAgentFixture(t, "project", "@anthropic-ai/claude-code", "claude")
+	home := os.Getenv("HOME")
+	fixtureFile(t, home+"/project/node_modules/.bin/claude", fakeAgent)
+	t.Setenv("PATH", home+"/project/node_modules/.bin:"+home+"/bin")
+	_, _, code, out := runItem(t, Config{Only: "agent", SkipPassword: true})
+	assertNoAgentAction(t)
+	if code != 2 {
+		t.Fatal(out)
 	}
 }
 

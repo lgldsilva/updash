@@ -207,7 +207,8 @@ keep using the built-in updaters for OpenCode, Claude Code, Gemini CLI,
 MimoCode, Grok and Agy even when the installation layout is unfamiliar.
 For example, a regular pnpm launcher can still run `opencode upgrade -m pnpm`.
 The usual version checks apply, including `npm outdated` for listed packages
-and `npm view` otherwise. A project copy, an inactive store, a system-owned
+and `npm view` otherwise. A copy run from a project's
+`node_modules/.bin`, an inactive store, a system-owned
 OpenCode package or a shadowed copy stays out of the update. A changed or
 missing launcher prevents verification, even if the replacement is current.
 OpenCode still requires a known upgrade method and uses curl only for the

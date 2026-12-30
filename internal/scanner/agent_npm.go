@@ -45,8 +45,8 @@ func launcherMethod(path string, foreign bool) model.AgentInstallMethod {
 }
 
 // A package in a known global store can be selected with --item only
-// when that store is active. A local .bin or project manifest rules out
-// the batch fallback too. Other layouts need no manager-specific parser.
+// when that store is active. Only a local .bin rules out the batch fallback:
+// a manifest beside node_modules is also normal in Yarn's global folder.
 func nodeAgentMethod(path, pkg string) model.AgentInstallMethod {
 	root, tail, _ := strings.Cut(filepath.ToSlash(path), "/node_modules/")
 	if strings.HasPrefix(tail, ".bin/") {
@@ -59,9 +59,6 @@ func nodeAgentMethod(path, pkg string) model.AgentInstallMethod {
 		if method := globalStoreMethod(root); method != model.AgentInstallBatchOnly {
 			return method
 		}
-	}
-	if _, err := os.Stat(filepath.Join(root, "package.json")); err == nil {
-		return model.AgentInstallOther
 	}
 	return model.AgentInstallBatchOnly
 }

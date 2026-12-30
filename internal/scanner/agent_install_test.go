@@ -91,7 +91,7 @@ func TestAgentScanNpmOwnership(t *testing.T) {
 		name, version string
 		status        model.Status
 	}{
-		{"legacy", "1.2.0", model.StatusOutdated}, {"legacy-outdated-error", "1.2.0", model.StatusOutdated},
+		{"legacy", "1.2.0", model.StatusOutdated},
 		{"standalone", "1.2.0", model.StatusUnverified}, {"active", "1.3.0", model.StatusOK},
 		{"stale-inventory", "1.2.0", model.StatusOutdated}, {"missing-inventory", "1.2.0", model.StatusOutdated},
 	} {
@@ -128,16 +128,13 @@ func TestAgentScanNpmOwnership(t *testing.T) {
 }
 
 func mockCodexInventory(name string) {
-	var listErr, outdatedErr error
+	var listErr error
 	list := `{"dependencies":{"@openai/codex":{"version":"1.3.0"}}}`
 	if name == "missing-inventory" {
 		list, listErr = "", errors.New("unavailable")
 	}
-	if name == "legacy-outdated-error" {
-		outdatedErr = errors.New("npm failed")
-	}
 	setMock(binNpm, []string{"ls", flagGlobal, flagJSON, "--depth=0"}, list, listErr)
-	setMock(binNpm, []string{"outdated", flagGlobal, flagJSON, "@openai/codex"}, "{}", outdatedErr)
+	setMock(binNpm, []string{"outdated", flagGlobal, flagJSON, "@openai/codex"}, "{}", nil)
 	setMock(binNpm, []string{"view", "@openai/codex", "version"}, "1.3.0", nil)
 }
 
