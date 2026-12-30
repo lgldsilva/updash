@@ -16,6 +16,7 @@ Entry modes in `cmd/updash/main.go`:
 | TUI | (default) | Bubble Tea — Updates / Cleanup / Logs |
 | check | `--check` | headless scan; add `--json` for machines |
 | update | `--update` | outdated only |
+| update one agent | `--update --item <agent>` | exact catalog name (case-insensitive); scans/plans/verifies that row only; `cli/item_update.go` |
 | clean | `--clean` | cleanup candidates |
 | all | `--all` or `--update --clean` | update then clean |
 | upgrade | `--upgrade` | GitHub release self-update |
@@ -41,7 +42,7 @@ updater/             → batch updates (brew/mas/npm/opencode plugins/agents)
   └── opencode_health.go → post-update `opencode --version` validation
 cleaner/             → cleanOne + policy.go (age paths, truncate, disk pressure)
   └── describe.go    → Describe(item): per-item plan shown by --dry-run, CLI and TUI confirm
-cli/                 → headless + JSON report (gate package ≥90% coverage); scope_phase.go resolves --only per scope
+cli/                 → headless + JSON report (gate package ≥90% coverage); scope_phase.go resolves --only per scope; item_update.go = `--update --item <agent>` (agent source only, installation identified before anything runs, refusals exit 2)
 tui/                 → Bubble Tea async scan/update/clean; seams.go (injectable side effects), cancel.go
 cmd/updash/          → entry point (main.go modes, quit.go cleanup-aware quit)
 config/hold.go       → UPDASH_HOLD parsing; scanner/hold.go marks StatusHeld (once, in ScanSource); updater/hold_plan.go + hold_guard*.go keep held packages out of category-wide commands and dependencies

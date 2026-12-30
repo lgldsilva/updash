@@ -136,6 +136,7 @@ get silence.
 | `--clean` | Run cleanup |
 | `--all`, `-a` | Update then clean (`--update --clean` is the same) |
 | `--only <cat>` | Limit the run to one canonical category (see below) |
+| `--update --item <agent>` | Update exactly one AI agent by catalog name (see below) |
 | `--dry-run` | Print the per-item plan (paths, details, commands, kept entries) without executing |
 | `--strict` | Non-zero exit if anything remains outdated/cleanable |
 | `--skip-password` | Skip sudo-needing batches; in `--clean`, items that need sudo are omitted with a warning when passwordless sudo is unavailable (exit code unchanged) |
@@ -161,6 +162,59 @@ updash --clean  --only docker
 updash --clean  --only homelab-clean
 updash --only nope        # exit 2: invalid or unavailable --only category
 ```
+
+### `--update --item <agent>`
+
+`--item` narrows `--update` to **one AI agent** — the copy that actually runs.
+It is validated before anything is scanned or executed, and it is exclusive
+to a plain `--update`: combined with `--only`, `--clean`/`--all`, `--check`,
+`--upgrade` or `--json`, or given to the TUI, the invocation exits `2`.
+
+```sh
+updash --update --item codex --dry-run   # show the exact command, run nothing
+updash --update --item "claude code"      # names are exact, case-insensitive
+updash --update --item CODEX
+updash --update --item codx              # exit 2: unknown agent — the error lists every accepted name
+```
+
+**Accepted names** are the agent catalog entries, matched exactly and
+without regard to case: `Claude Code`, `OpenCode`, `Grok`, `Antigravity`, `Agy`,
+`MimoCode`, `Codex`, `Gemini CLI`, `Copilot CLI`, `Crush`, `Cursor`, `pi`,
+`Qwen Code`, `Aider`, `Amazon Q`, `Windsurf` (the same list `--help` prints
+from the catalog). Prefixes and package names are not accepted (`cod`,
+`claude`, `@openai/codex` are unknown).
+
+What the run does:
+
+1. Scans **only the agent source** and looks **only at the named row** — another
+   agent's broken probe neither blocks the run nor is hidden by it.
+2. Identifies the installation before judging or touching it: which `PATH`
+   entry resolves, what it links to, and which npm prefix owns it. The
+   installation is printed as `Install identified: …` (`npm global (active
+   prefix)`, `npm global prefix <path>` for a legacy `~/.npm-global` or nvm
+   copy, or `its own updater (<command>)`). An npm-managed agent is updated
+   **inside the prefix that owns the copy on `PATH`**, never by installing a
+   second copy elsewhere. `--dry-run` prints that exact command.
+3. Executes once and verifies that row again (`🔍 Verifying…`).
+
+**Refusals — exit `2`, nothing executed:** an unknown name; an agent that is
+not installed (no `PATH` entry: `Codex is not installed (not found on PATH)`);
+a version that could not be read (`the installed version could not be verified`);
+an agent whose freshness is unknown (`freshness not verified`); a shadowed
+OpenCode copy (the scan's `shadowed: …` note is repeated, since updating the
+`PATH` entry would not fix it); and an agent whose only update channel is npm
+but whose binary is **not** an npm installation (Homebrew, a standalone
+download, bun/pnpm) — `--item` refuses with the path instead of adding a
+parallel copy. Update such a copy with its own installer.
+
+**Reported, not executed — exit `0`:** an agent that is already up to date
+(`✓ Codex 1.3.0 is up to date`), an agent held by `UPDASH_HOLD` (shown with its
+hold reason), and a **manual agent** (`Antigravity`, `Cursor`, `Aider`, `Amazon Q`,
+`Windsurf`), for which the manual step is printed:
+`ℹ Cursor requires a manual update — manual reinstall / app update`.
+
+A failed update is exit `1` (`1 update(s) failed`); exit-code precedence is
+unchanged (`2 > 1 > 0`).
 
 ### Exit codes
 
