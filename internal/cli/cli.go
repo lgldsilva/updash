@@ -22,6 +22,7 @@ type Config struct {
 	Verbose         bool
 	DryRun          bool
 	Only            string // category filter, e.g. "brew", "mas"
+	Item            string // --update --item <agent>: one catalog agent by exact name (case-insensitive)
 	Clean           bool   // include cleanup in RunAll
 	SkipPassword    bool   // skip batches that need sudo instead of macOS dialog
 	Strict          bool   // exit non-zero if any item remains outdated
@@ -170,6 +171,9 @@ const (
 
 // RunCheck scans and prints results.
 func RunCheck(ctx context.Context, cfg Config) error {
+	if err := rejectItem(cfg); err != nil {
+		return err
+	}
 	if err := validateHold(); err != nil {
 		return err
 	}
@@ -216,12 +220,16 @@ func RunCheck(ctx context.Context, cfg Config) error {
 	return nil
 }
 
-// RunUpdate updates outdated packages.
+// RunUpdate updates outdated packages. With Item set it is
+// `--update --item <agent>` (see runItemUpdate).
 func RunUpdate(ctx context.Context, cfg Config) (int, int, error) {
 	if err := validateHold(); err != nil {
 		return 0, 0, err
 	}
 	plat := detectPlatform()
+	if cfg.Item != "" {
+		return runItemUpdate(ctx, cfg, plat)
+	}
 	sel, err := resolvePhase(plat, scanner.ScopeUpdate, cfg.Only)
 	if err != nil {
 		return 0, 0, err
@@ -297,6 +305,11 @@ func emptyUpdateOutcome(updates []*model.SourceSummary, skipped int) (int, int, 
 func verifyUpdateResults(ctx context.Context, pass updatePass, results []*updater.Result, ok, fail, skipped, skippedCount int) (int, int, error) {
 	fmt.Println("\n🔍 Verifying...")
 	updates2, _, _ := scanPhase(ctx, pass.plat, pass.sel)
+	if pass.item != "" {
+		// --item verifies its own row only; another agent's probe result
+		// is neither a skipped problem nor a hidden failure of this run.
+		updates2 = restrictToAgentItem(updates2, pass.item)
+	}
 	conclusive2, skipped2 := partitionConclusive(updates2)
 	skippedCount += printSkippedSources("verify", skipped2)
 	stats := PrintVerifyReport(conclusive2, results, ok, fail, skipped)
@@ -348,20 +361,24 @@ func prepareBatches(ctx context.Context, items, held []*model.Item) (map[model.C
 func printPreparedDryRun(batches map[model.Category]*updater.PreparedUpdateBatch) {
 	fmt.Println("dry-run: planned update commands:")
 	for _, cat := range sortedPreparedCategories(batches) {
-		prepared := batches[cat]
-		plans := prepared.Plans()
-		for _, plan := range plans {
-			prefix := ""
-			if plan.Elevated {
-				prefix = "sudo "
-			}
-			if plan.Manual != "" {
-				fmt.Printf("  • %s: manual — %s\n", cat, plan.Manual)
-				continue
-			}
-			fmt.Printf("  • [%s] %s%s %s\n", plan.Scope, prefix, plan.Name, strings.Join(plan.Args, " "))
+		for _, plan := range batches[cat].Plans() {
+			printPlanLine(cat, plan)
 		}
 	}
+}
+
+// printPlanLine renders one planned command: sudo when elevated, the manual
+// reason instead of a command when nothing can run.
+func printPlanLine(cat model.Category, plan updater.CommandPlan) {
+	if plan.Manual != "" {
+		fmt.Printf("  • %s: manual — %s\n", cat, plan.Manual)
+		return
+	}
+	prefix := ""
+	if plan.Elevated {
+		prefix = "sudo "
+	}
+	fmt.Printf("  • [%s] %s%s %s\n", plan.Scope, prefix, plan.Name, strings.Join(plan.Args, " "))
 }
 
 func sortedPreparedCategories(batches map[model.Category]*updater.PreparedUpdateBatch) []model.Category {
@@ -375,6 +392,9 @@ func sortedPreparedCategories(batches map[model.Category]*updater.PreparedUpdate
 
 // RunClean runs cleanup operations.
 func RunClean(ctx context.Context, cfg Config) (int, int, error) {
+	if err := rejectItem(cfg); err != nil {
+		return 0, 0, err
+	}
 	plat := detectPlatform()
 	sel, err := resolvePhase(plat, scanner.ScopeClean, cfg.Only)
 	if err != nil {
@@ -473,6 +493,9 @@ func openInfoItem(item *model.Item) bool {
 // RunAll updates then cleans. Each phase scans only its own sources, and
 // --only is validated once for both phases.
 func RunAll(ctx context.Context, cfg Config) error {
+	if err := rejectItem(cfg); err != nil {
+		return err
+	}
 	if err := validateHold(); err != nil {
 		return err
 	}

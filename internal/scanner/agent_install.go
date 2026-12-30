@@ -89,6 +89,19 @@ func AgentCatalogNames() []string {
 	return names
 }
 
+// ManualAgentNames lists the catalog agents updash cannot update by itself,
+// sorted (--item reports their policy and runs nothing).
+func ManualAgentNames() []string {
+	names := make([]string, 0)
+	for _, a := range agentCatalog() {
+		if a.mode == agentUpdateManual {
+			names = append(names, a.name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
 // ResolveAgentName maps a user-typed --item value to the exact catalog
 // display name, ignoring case and surrounding whitespace. Partial matches
 // are refused: two agents must never share one update.
