@@ -202,18 +202,22 @@ What the run does:
    without `--strict`. Agy has no freshness channel. A successful
    `agy update` exits `0` without claiming the version was verified.
 
-The same installation checks apply to agent batches in the TUI, `--update`
-and `--all`. Global npm updates require the expected name in `package.json`
-and a matching Unix `<prefix>/lib/node_modules/<package>/` target or Windows
-`<prefix>\<agent>.cmd` shim pointing into `<prefix>\node_modules\<package>`.
-Agents with their own updater (OpenCode, Claude Code, Gemini CLI, MimoCode)
-also update from a confirmed global Bun or pnpm store. Local projects, Volta,
-ambiguous launchers and npm-only agents installed by Bun or pnpm are skipped
-with a reason. For both OpenCode majors, the curl installer is only used for the
-current user's `~/.opencode/bin/opencode` launcher.
-If the active npm inventory cannot confirm the installed version,
-the scanner checks the registry. Declining elevation or using
-`--skip-password` without sudo still lets user-owned agent plans run.
+**Without `--item`**, the TUI, `--update`, `--all` and `--update --only agent`
+keep using the built-in updaters for OpenCode, Claude Code, Gemini CLI,
+MimoCode, Grok and Agy even when the installation layout is unfamiliar.
+For example, a regular pnpm launcher can still run `opencode upgrade -m pnpm`.
+The usual version checks apply, including `npm outdated` for listed packages
+and `npm view` otherwise. A project copy, an inactive store, a system-owned
+OpenCode package or a shadowed copy stays out of the update. A changed or
+missing launcher prevents verification, even if the replacement is current.
+OpenCode still requires a known upgrade method and uses curl only for the
+current user's `~/.opencode/bin/opencode`.
+
+**With `--item`**, an unconfirmed installation exits `2` with its path and
+a suggestion to use the normal agent update. Global npm installs always
+require a matching package manifest and launcher, including Windows shims.
+An npm-only agent never falls back to a different installer. Declining
+elevation still lets user-owned agent plans run.
 
 **Refusals — exit `2`, nothing executed:** an unknown name; an agent that is
 not installed (no `PATH` entry: `Codex is not installed (not found on PATH)`);

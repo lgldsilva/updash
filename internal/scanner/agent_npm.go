@@ -5,8 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/lgldsilva/updash/internal/model"
 )
 
 func foreignAgentPath(path string) bool {
@@ -23,42 +26,69 @@ func hasNodeModules(path string) bool {
 	return strings.Contains(strings.ToLower(filepath.ToSlash(path)), "/node_modules/")
 }
 
-// GlobalAgentManager confirms a global Bun or pnpm package for an agent's
-// own updater. A project with the same package name must never qualify.
-func GlobalAgentManager(resolved, pkg string) string {
-	root, _, ok := strings.Cut(filepath.ToSlash(resolved), "/node_modules/")
-	if !ok || pkg == "" {
-		return ""
+// A launcher under a configured global home does not prove ownership.
+// Only a different, known home is positive evidence of an inactive copy.
+func launcherMethod(path string, foreign bool) model.AgentInstallMethod {
+	dir, home := filepath.Dir(path), os.Getenv("PNPM_HOME")
+	if filepath.IsAbs(home) {
+		if sameDir(dir, home) || sameDir(dir, filepath.Join(home, "bin")) {
+			return model.AgentInstallBatchOnly
+		}
+		if foreign && slices.ContainsFunc(PnpmGlobalDirs(), func(other string) bool { return sameDir(dir, other) }) {
+			return model.AgentInstallOther
+		}
 	}
-	root = filepath.FromSlash(root)
-	manager := globalNodeManager(root)
-	if manager == "" {
-		return ""
+	if foreign || strings.EqualFold(filepath.Ext(path), ".cmd") {
+		return model.AgentInstallBatchOnly
 	}
-	// pnpm may link the top-level package into its virtual store.
-	dir, err := filepath.EvalSymlinks(filepath.Join(root, "node_modules", pkg))
-	if err != nil || !strings.HasPrefix(resolved, dir+string(filepath.Separator)) ||
-		hasNodeModules(resolved[len(dir):]) || !confirmedPackage(dir, pkg) {
-		return ""
-	}
-	return manager
+	return model.AgentInstallOwnUpdater
 }
 
-func globalNodeManager(root string) string {
+// A package in a known global store can be selected with --item only
+// when that store is active. A local .bin or project manifest rules out
+// the batch fallback too. Other layouts need no manager-specific parser.
+func nodeAgentMethod(path, pkg string) model.AgentInstallMethod {
+	root, tail, _ := strings.Cut(filepath.ToSlash(path), "/node_modules/")
+	if strings.HasPrefix(tail, ".bin/") {
+		return model.AgentInstallOther
+	}
+	root = filepath.FromSlash(root)
+	dir, err := filepath.EvalSymlinks(filepath.Join(root, "node_modules", pkg))
+	if pkg != "" && err == nil && strings.HasPrefix(path, dir+string(filepath.Separator)) &&
+		!hasNodeModules(path[len(dir):]) && confirmedPackage(dir, pkg) {
+		if method := globalStoreMethod(root); method != model.AgentInstallBatchOnly {
+			return method
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "package.json")); err == nil {
+		return model.AgentInstallOther
+	}
+	return model.AgentInstallBatchOnly
+}
+
+func globalStoreMethod(root string) model.AgentInstallMethod {
 	home, _ := os.UserHomeDir()
 	bun := os.Getenv("BUN_INSTALL")
 	if bun == "" {
 		bun = joinIfSet(home, ".bun")
 	}
 	if filepath.IsAbs(bun) && sameDir(root, filepath.Join(bun, "install", "global")) {
-		return OpenCodeMethodBun
+		return model.AgentInstallBun
 	}
-	pnpm := activePnpmHome(home)
-	if _, err := strconv.ParseUint(filepath.Base(root), 10, 32); err == nil &&
-		filepath.IsAbs(pnpm) && sameDir(filepath.Dir(root), filepath.Join(pnpm, "global")) {
-		return OpenCodeMethodPnpm
+	if strings.HasSuffix(filepath.ToSlash(root), "/.bun/install/global") {
+		return model.AgentInstallOther
 	}
-	return ""
+	if _, err := strconv.ParseUint(filepath.Base(root), 10, 32); err == nil && filepath.Base(filepath.Dir(root)) == "global" {
+		pnpm := activePnpmHome(home)
+		if filepath.IsAbs(pnpm) && sameDir(filepath.Dir(root), filepath.Join(pnpm, "global")) {
+			return model.AgentInstallPnpm
+		}
+		store := filepath.Dir(filepath.Dir(root))
+		if filepath.Base(store) == "pnpm" || sameDir(store, filepath.Join(pnpm, "bin")) {
+			return model.AgentInstallOther
+		}
+	}
+	return model.AgentInstallBatchOnly
 }
 
 // PATH candidates can include other installations and their bin directories.

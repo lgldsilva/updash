@@ -99,50 +99,29 @@ func TestAgentPlans_npmAgentsKeepCatalogCommand(t *testing.T) {
 	}
 }
 
-// --item names the prefix confirmed by the scanner.
+// --item always names the exact prefix, even when the active one is unknown.
 func TestPrepareAgentItem_targetsIdentifiedPrefix(t *testing.T) {
-	item := scannedAgent(t, codexOutdated(), "/home/u/.npm-global")
-
-	batch, install, err := PrepareAgentItem(context.Background(), item, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan := singlePlan(t, batch)
-	want := []string{commandInstall, flagGlobal, flagPrefix, "/home/u/.npm-global", "--allow-scripts=@openai/codex", "@openai/codex@latest"}
-	if !slices.Equal(plan.Args, want) || plan.Elevated || plan.Scope != CommandScopeExact {
-		t.Fatalf("plan = %+v, want npm into the owning prefix", plan)
-	}
-	if install != "npm global prefix /home/u/.npm-global" {
-		t.Fatalf("install = %q", install)
-	}
-	if items := batch.Items(); len(items) != 1 || items[0] != item {
-		t.Fatalf("batch items = %v", items)
-	}
-}
-
-func TestPrepareAgentItem_activePrefixIsSaidSo(t *testing.T) {
-	item := scannedAgent(t, codexOutdated(), "/usr/local")
-	item.AgentInstall.Method = model.AgentInstallNpmActive
-	batch, install, err := PrepareAgentItem(context.Background(), item, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if plan := singlePlan(t, batch); plan.Elevated || !slices.Contains(plan.Args, "/usr/local") {
-		t.Fatalf("writable prefix must stay explicit without sudo: %+v", plan)
-	}
-	if install != "npm global (active prefix)" {
-		t.Fatalf("install = %q", install)
-	}
-}
-
-// An unreadable active prefix is not guessed: the prefix is still named.
-func TestPrepareAgentItem_unknownActivePrefixStillNamesPrefix(t *testing.T) {
-	_, install, err := PrepareAgentItem(context.Background(), scannedAgent(t, codexOutdated(), "/home/u/.npm-global"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if install != "npm global prefix /home/u/.npm-global" {
-		t.Fatalf("install = %q", install)
+	for _, tc := range []struct{ name, prefix, install string }{
+		{"Codex", "/home/u/.npm-global", "npm global prefix /home/u/.npm-global"},
+		{"Codex", "/usr/local", "npm global (active prefix)"},
+		{"Crush", "/home/u/.npm-global", "npm global prefix /home/u/.npm-global"},
+	} {
+		item := scannedAgent(t, &model.Item{Name: tc.name, Category: model.CatAgent, Status: model.StatusOutdated}, tc.prefix)
+		if tc.prefix == "/usr/local" {
+			item.AgentInstall.Method = model.AgentInstallNpmActive
+		}
+		batch, install, err := PrepareAgentItem(t.Context(), item, nil)
+		if err != nil || install != tc.install {
+			t.Fatalf("%s: install=%q err=%v", tc.name, install, err)
+		}
+		if items := batch.Items(); len(items) != 1 || items[0] != item {
+			t.Fatalf("batch items = %v", items)
+		}
+		plan := singlePlan(t, batch)
+		want := []string{commandInstall, flagGlobal, flagPrefix, tc.prefix, "--allow-scripts=" + item.PackageID, item.PackageID + "@latest"}
+		if plan.Name != npmCommand || !slices.Equal(plan.Args, want) || plan.Elevated || plan.Scope != CommandScopeExact {
+			t.Fatalf("plan = %+v, want npm %v", plan, want)
+		}
 	}
 }
 
@@ -191,27 +170,25 @@ func TestPrepareAgentItem_rootNeedsNoElevation(t *testing.T) {
 // Agents with an updater of their own run it as the batch would; the
 // description names that updater so the operator sees what will act.
 func TestPrepareAgentItem_ownUpdater(t *testing.T) {
-	cases := []struct {
-		name, install string
-	}{
-		{"Claude Code", "its own updater (claude update)"},
-		{"Grok", "its own updater (grok update)"},
-		{"Agy", "its own updater (agy update)"},
-		{"MimoCode", "its own updater (mimo upgrade)"},
-		{"Gemini CLI", "its own updater (gemini update)"},
-	}
-	for _, tc := range cases {
-		item := scannedAgent(t, &model.Item{Name: tc.name, Category: model.CatAgent, Status: model.StatusOutdated}, "")
-		batch, install, err := PrepareAgentItem(context.Background(), item, nil)
-		if err != nil {
-			t.Fatal(err)
+	t.Setenv("HOME", "/home/u")
+	stubOpenCodeInstall(t, scanner.OpenCodeInstallInfo{Method: scanner.OpenCodeMethodCurl, BinPath: "/home/u/.opencode/bin/opencode"})
+	for name, command := range map[string]string{
+		"Claude Code": "claude update", "Grok": "grok update", "Agy": "agy update",
+		"MimoCode": "mimo upgrade", "Gemini CLI": "gemini update", agentOpenCode: "opencode upgrade -m curl",
+	} {
+		item := &model.Item{Name: name, Category: model.CatAgent, Status: model.StatusOutdated}
+		if name == agentOpenCode {
+			scannedOpenCode(t, item)
+		} else {
+			scannedAgent(t, item, "")
 		}
-		want := scanner.AgentUpdateCommand(tc.name)
-		if plan := singlePlan(t, batch); plan.Scope == CommandScopeManual || plan.Name != want[0] || !slices.Equal(plan.Args, want[1:]) {
-			t.Fatalf("%s: plan = %+v, want %v", tc.name, plan, want)
+		batch, install, err := PrepareAgentItem(t.Context(), item, nil)
+		if err != nil || install != "its own updater ("+command+")" {
+			t.Fatalf("%s: install=%q err=%v", name, install, err)
 		}
-		if install != tc.install {
-			t.Fatalf("%s: install = %q, want %q", tc.name, install, tc.install)
+		plan := singlePlan(t, batch)
+		if plan.Scope != CommandScopeExact || !slices.Equal(append([]string{plan.Name}, plan.Args...), strings.Fields(command)) {
+			t.Fatalf("%s: plan = %+v, want %s", name, plan, command)
 		}
 	}
 }
@@ -227,34 +204,12 @@ func TestPrepareAgentItem_manualAgentRefuses(t *testing.T) {
 	}
 }
 
-func TestPrepareAgentItem_openCodeKeepsItsOwnResolver(t *testing.T) {
-	t.Setenv("HOME", "/home/u")
-	stubOpenCodeInstall(t, scanner.OpenCodeInstallInfo{Method: scanner.OpenCodeMethodCurl, BinPath: "/home/u/.opencode/bin/opencode"})
-	item := &model.Item{Name: agentOpenCode, Category: model.CatAgent, Status: model.StatusOutdated, CurrentVer: "1.18.0", PackageID: scanner.OpenCodePackageV1}
-	scannedOpenCode(t, item)
-	batch, install, err := PrepareAgentItem(context.Background(), item, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan := singlePlan(t, batch)
-	if plan.Name != "opencode" || !slices.Equal(plan.Args, []string{"upgrade", "-m", "curl"}) {
-		t.Fatalf("OpenCode must keep `opencode upgrade`, got %+v", plan)
-	}
-	if install != "its own updater (opencode upgrade -m curl)" {
-		t.Fatalf("install = %q", install)
-	}
-}
-
-func TestPrepareAgentItem_crushKeepsPrefixHook(t *testing.T) {
-	batch, install, err := PrepareAgentItem(context.Background(), scannedAgent(t, &model.Item{Name: "Crush", Category: model.CatAgent, Status: model.StatusOutdated}, "/home/u/.npm-global"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if plan := singlePlan(t, batch); plan.Scope == CommandScopeManual || !slices.Contains(plan.Args, "/home/u/.npm-global") {
-		t.Fatalf("Crush plan lost its prefix: %+v", plan)
-	}
-	if install != "npm global prefix /home/u/.npm-global" {
-		t.Fatalf("install = %q", install)
+func TestPrepareAgentItemRefusesBatchOnly(t *testing.T) {
+	it := scannedAgent(t, &model.Item{Name: "Claude Code", Category: model.CatAgent, Status: model.StatusOutdated}, "")
+	it.AgentInstall.Method = model.AgentInstallBatchOnly
+	plan := singlePlan(t, mustPrepare(t, it))
+	if plan.Scope != CommandScopeManual || !strings.Contains(plan.Manual, it.AgentInstall.BinPath) || !strings.Contains(plan.Manual, "--update --only agent") {
+		t.Fatalf("unconfirmed --item: %+v", plan)
 	}
 }
 

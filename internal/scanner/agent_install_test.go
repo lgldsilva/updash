@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,16 +19,7 @@ import (
 // <prefix>/bin/<name> symlink, and returns the symlink (the PATH entry).
 func npmLinkedBinary(t *testing.T, prefix, pkg, name string) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("unix npm layout fixture")
-	}
-	target := filepath.Join(prefix, "lib", "node_modules", pkg, "bin", name+".js")
-	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(target, []byte("#!/bin/sh\necho 1.2.0\n"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	plainBinary(t, filepath.Join(prefix, "lib", "node_modules", pkg, "bin"), name+".js")
 	if err := os.WriteFile(filepath.Join(prefix, "lib/node_modules", pkg, "package.json"), []byte(`{"name":"`+pkg+`"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -93,111 +85,60 @@ func codexScanItem(t *testing.T, plat model.PlatformInfo) *model.Item {
 	return items[0]
 }
 
-// A Codex on PATH that lives in a legacy npm prefix is NOT vouched for by a
-// current copy of @openai/codex in the active prefix: the PATH copy is what
-// runs, so the registry decides, and the item names the prefix it lives in
-// so the updater targets that copy.
-func TestAgentScan_legacyPrefixCopyIsJudgedByRegistry(t *testing.T) {
-	enableMocks()
-	defer disableMocks()
-	legacy := t.TempDir()
-	active := t.TempDir()
-	codex := npmLinkedBinary(t, legacy, "@openai/codex", "codex")
-	t.Setenv("PATH", filepath.Dir(codex))
-	calls := recordingExec(t)
-
-	setMock("codex", []string{flagVersion}, "1.2.0\n", nil)
-	setMock(binNpm, []string{"ls", flagGlobal, flagJSON, "--depth=0"},
-		`{"dependencies":{"@openai/codex":{"version":"1.3.0"}}}`, nil)
-	setMock(binNpm, []string{"outdated", flagGlobal, flagJSON, "@openai/codex"}, "{}", nil)
-	setMock(binNpm, []string{"config", "get", "prefix"}, active+"\n", nil)
-	setMock(binNpm, []string{"view", "@openai/codex", "version"}, "1.3.0\n", nil)
-
-	it := codexScanItem(t, model.PlatformInfo{HasNpm: true})
-	if it.Status != model.StatusOutdated || it.CurrentVer != "1.2.0" || it.AvailableVer != "1.3.0" {
-		t.Fatalf("the active-prefix copy must not vouch for the stale PATH copy: %+v", it)
-	}
-	if !sameDir(it.AgentInstall.Prefix, legacy) {
-		t.Fatalf("Prefix = %q, want the legacy prefix %q", it.AgentInstall.Prefix, legacy)
-	}
-	if !containsCall(*calls, "npm view @openai/codex version") {
-		t.Fatalf("registry was not consulted:\n%s", strings.Join(*calls, "\n"))
-	}
-}
-
-// A non-npm binary (Homebrew, a standalone download) is never described by
-// the active npm prefix either, even when the package is installed there.
-func TestAgentScan_nonNpmBinaryIsJudgedByRegistry(t *testing.T) {
-	enableMocks()
-	defer disableMocks()
-	bin := plainBinary(t, filepath.Join(t.TempDir(), "bin"), "codex")
-	t.Setenv("PATH", filepath.Dir(bin))
-	calls := recordingExec(t)
-
-	setMock("codex", []string{flagVersion}, "1.2.0\n", nil)
-	setMock(binNpm, []string{"ls", flagGlobal, flagJSON, "--depth=0"},
-		`{"dependencies":{"@openai/codex":{"version":"1.3.0"}}}`, nil)
-	setMock(binNpm, []string{"outdated", flagGlobal, flagJSON, "@openai/codex"}, "{}", nil)
-	setMock(binNpm, []string{"view", "@openai/codex", "version"}, "1.3.0\n", nil)
-
-	it := codexScanItem(t, model.PlatformInfo{HasNpm: true})
-	if it.Status != model.StatusUnverified || it.AvailableVer != "1.3.0" || !strings.Contains(it.Error, "not managed by npm") {
-		t.Fatalf("a non-npm copy must be judged by the registry: %+v", it)
-	}
-	if it.AgentInstall.Prefix != "" {
-		t.Fatalf("a non-npm binary has no prefix to record: %q", it.AgentInstall.Prefix)
-	}
-	if containsCall(*calls, "npm config get prefix") {
-		t.Fatalf("no binary is npm-managed: the active prefix must not be probed:\n%s", strings.Join(*calls, "\n"))
+// Only a matching active inventory can vouch for an npm-only agent.
+func TestAgentScanNpmOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		name, version string
+		status        model.Status
+	}{
+		{"legacy", "1.2.0", model.StatusOutdated}, {"legacy-outdated-error", "1.2.0", model.StatusOutdated},
+		{"standalone", "1.2.0", model.StatusUnverified}, {"active", "1.3.0", model.StatusOK},
+		{"stale-inventory", "1.2.0", model.StatusOutdated}, {"missing-inventory", "1.2.0", model.StatusOutdated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			enableMocks()
+			defer disableMocks()
+			active := realDir(t, t.TempDir())
+			prefix := active
+			if strings.HasPrefix(tc.name, "legacy") {
+				prefix = realDir(t, t.TempDir())
+			}
+			if tc.name == "standalone" {
+				t.Setenv("PATH", filepath.Dir(plainBinary(t, t.TempDir(), "codex")))
+				prefix = ""
+			} else {
+				t.Setenv("PATH", filepath.Dir(npmLinkedBinary(t, prefix, "@openai/codex", "codex")))
+			}
+			calls := recordingExec(t)
+			setMock("codex", []string{flagVersion}, tc.version, nil)
+			setMock(binNpm, []string{"config", "get", "prefix"}, active, nil)
+			mockCodexInventory(tc.name)
+			it := codexScanItem(t, model.PlatformInfo{HasNpm: true})
+			if it.Status != tc.status || it.CurrentVer != tc.version || it.AgentInstall.Prefix != prefix ||
+				(it.AgentInstall.Method == model.AgentInstallNpmActive) != (active == prefix) ||
+				(tc.status != model.StatusOK && it.AvailableVer != "1.3.0") ||
+				(prefix == "" && !strings.Contains(it.Error, "not managed by npm")) ||
+				containsCall(*calls, "npm config get prefix") != (prefix != "") ||
+				containsCall(*calls, "npm view @openai/codex version") != (tc.status != model.StatusOK) ||
+				containsCall(*calls, "npm outdated") != (tc.status == model.StatusOK) {
+				t.Fatalf("row %+v, probes %v", it, *calls)
+			}
+		})
 	}
 }
 
-// Regression: the copy in the active prefix keeps the cheap path — npm's
-// silence after a successful `npm outdated` is the evidence, the registry is
-// not asked, and the owning prefix is retained for execution.
-func TestAgentScan_activePrefixNpmCopyTrustedByNpmSilence(t *testing.T) {
-	enableMocks()
-	defer disableMocks()
-	active := t.TempDir()
-	codex := npmLinkedBinary(t, active, "@openai/codex", "codex")
-	t.Setenv("PATH", filepath.Dir(codex))
-	calls := recordingExec(t)
-
-	setMock("codex", []string{flagVersion}, "1.3.0\n", nil)
-	setMock(binNpm, []string{"ls", flagGlobal, flagJSON, "--depth=0"},
-		`{"dependencies":{"@openai/codex":{"version":"1.3.0"}}}`, nil)
-	setMock(binNpm, []string{"outdated", flagGlobal, flagJSON, "@openai/codex"}, "{}", nil)
-	setMock(binNpm, []string{"config", "get", "prefix"}, active+"\n", nil)
-
-	it := codexScanItem(t, model.PlatformInfo{HasNpm: true})
-	if it.Status != model.StatusOK || it.AgentInstall.Method != model.AgentInstallNpmActive || !sameDir(it.AgentInstall.Prefix, active) {
-		t.Fatalf("active-prefix copy must be fresh from npm's own verdict: %+v", it)
+func mockCodexInventory(name string) {
+	var listErr, outdatedErr error
+	list := `{"dependencies":{"@openai/codex":{"version":"1.3.0"}}}`
+	if name == "missing-inventory" {
+		list, listErr = "", errors.New("unavailable")
 	}
-	if containsCall(*calls, "npm view") {
-		t.Fatalf("registry must not be consulted for an npm-trusted copy:\n%s", strings.Join(*calls, "\n"))
+	if name == "legacy-outdated-error" {
+		outdatedErr = errors.New("npm failed")
 	}
-}
-
-// A failing `npm outdated` must not mark a legacy-prefix copy unverified:
-// that probe never described it. The registry still decides.
-func TestAgentScan_npmOutdatedFailureLeavesOtherPrefixToRegistry(t *testing.T) {
-	enableMocks()
-	defer disableMocks()
-	legacy := t.TempDir()
-	codex := npmLinkedBinary(t, legacy, "@openai/codex", "codex")
-	t.Setenv("PATH", filepath.Dir(codex))
-
-	setMock("codex", []string{flagVersion}, "1.2.0\n", nil)
-	setMock(binNpm, []string{"ls", flagGlobal, flagJSON, "--depth=0"},
-		`{"dependencies":{"@openai/codex":{"version":"1.3.0"}}}`, nil)
-	setMock(binNpm, []string{"outdated", flagGlobal, flagJSON, "@openai/codex"}, "", errors.New("npm failed"))
-	setMock(binNpm, []string{"config", "get", "prefix"}, filepath.Join(t.TempDir(), "active")+"\n", nil)
-	setMock(binNpm, []string{"view", "@openai/codex", "version"}, "1.3.0\n", nil)
-
-	it := codexScanItem(t, model.PlatformInfo{HasNpm: true})
-	if it.Status != model.StatusOutdated || it.AvailableVer != "1.3.0" {
-		t.Fatalf("legacy copy must be decided by the registry, not by the failed npm probe: %+v", it)
-	}
+	setMock(binNpm, []string{"ls", flagGlobal, flagJSON, "--depth=0"}, list, listErr)
+	setMock(binNpm, []string{"outdated", flagGlobal, flagJSON, "@openai/codex"}, "{}", outdatedErr)
+	setMock(binNpm, []string{"view", "@openai/codex", "version"}, "1.3.0", nil)
 }
 
 func containsCall(calls []string, fragment string) bool {
@@ -253,18 +194,9 @@ func TestResolveAgentName(t *testing.T) {
 			t.Errorf("ResolveAgentName(%q) = %q, %v; want ErrUnknownAgent", raw, got, err)
 		}
 	}
-	if names := AgentCatalogNames(); len(names) == 0 || !sortStringsAreSorted(names) {
+	if names := AgentCatalogNames(); len(names) == 0 || !slices.IsSorted(names) {
 		t.Fatalf("AgentCatalogNames() = %v, want the sorted catalog", names)
 	}
-}
-
-func sortStringsAreSorted(names []string) bool {
-	for i := 1; i < len(names); i++ {
-		if names[i-1] >= names[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func TestAgentNpmInstallTarget(t *testing.T) {
@@ -283,20 +215,6 @@ func TestAgentNpmInstallTarget(t *testing.T) {
 	}
 	if AgentBinary("Codex") != "codex" || AgentBinary("no-such") != "" {
 		t.Fatal("AgentBinary must map catalog name to binary")
-	}
-}
-
-func TestAgentScanInventoryMissingUsesRegistry(t *testing.T) {
-	enableMocks()
-	defer disableMocks()
-	active := t.TempDir()
-	t.Setenv("PATH", filepath.Dir(npmLinkedBinary(t, active, "@openai/codex", "codex")))
-	setMock("codex", []string{flagVersion}, "1.2.0", nil)
-	setMock("npm", []string{"config", "get", "prefix"}, active, nil)
-	setMock("npm", []string{"ls", "-g", "--json", "--depth=0"}, "", errors.New("unavailable"))
-	setMock("npm", []string{"view", "@openai/codex", "version"}, "1.3.0", nil)
-	if it := codexScanItem(t, model.PlatformInfo{HasNpm: true}); it.Status != model.StatusOutdated || it.AvailableVer != "1.3.0" {
-		t.Fatalf("missing fallback: %+v", it)
 	}
 }
 
@@ -405,8 +323,7 @@ func TestNpmErrorCannotConfirmAgent(t *testing.T) {
 	} {
 		setMock("npm", []string{"outdated", "-g", "--json", "@github/copilot"}, tc.body, tc.err)
 		it := copilotInfoItem()
-		resolveAgentFreshness(t.Context(), []*model.Item{it}, agentCatalog(), map[string]string{it.PackageID: it.CurrentVer})
-		if it.Status != model.StatusUnverified {
+		if err := applyNpmOutdatedToAgents(t.Context(), []*model.Item{it}, agentCatalog(), map[string]string{it.PackageID: it.CurrentVer}); err == nil {
 			t.Errorf("%s => %+v", tc.body, it)
 		}
 	}

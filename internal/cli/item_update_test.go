@@ -38,56 +38,36 @@ func writeItemFixture(t *testing.T, plain bool) itemFixture {
 	root := t.TempDir()
 	fx := itemFixture{dir: filepath.Join(root, "bin"), stamp: filepath.Join(root, "stamp")}
 	codexBody := "#!/bin/sh\ncase \"$1\" in --version) echo 1.2.0;; *) exit 9;; esac\n"
+	launcher := filepath.Join(fx.dir, "codex")
 	if plain {
-		if err := os.MkdirAll(fx.dir, 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(fx.dir, "codex"), []byte(codexBody), 0o750); err != nil {
-			t.Fatal(err)
-		}
+		fixtureFile(t, launcher, codexBody)
 	} else {
 		fx.legacy = filepath.Join(root, "legacy")
-		target := filepath.Join(fx.legacy, "lib", "node_modules", "@openai", "codex", "bin", "codex.js")
-		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+		pkg := filepath.Join(fx.legacy, "lib/node_modules/@openai/codex")
+		target := filepath.Join(pkg, "bin/codex.js")
+		fixtureFile(t, filepath.Join(pkg, "package.json"), `{"name":"@openai/codex"}`)
+		fixtureFile(t, target, codexBody)
+		if err := os.MkdirAll(fx.dir, 0750); err != nil {
 			t.Fatal(err)
 		}
-		fixtureFile(t, filepath.Join(filepath.Dir(filepath.Dir(target)), "package.json"), `{"name":"@openai/codex"}`)
-		if err := os.WriteFile(target, []byte(codexBody), 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(fx.legacy, "bin"), 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(filepath.Join("..", "lib", "node_modules", "@openai", "codex", "bin", "codex.js"), filepath.Join(fx.legacy, "bin", "codex")); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(fx.dir, 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(filepath.Join(fx.legacy, "bin", "codex"), filepath.Join(fx.dir, "codex")); err != nil {
+		if err := os.Symlink(target, launcher); err != nil {
 			t.Fatal(err)
 		}
 	}
-	npm := "#!/bin/sh\nset -u\n" +
-		"printf '%s\\n' \"$*\" >> \"$" + itemStampEnv + "\"\n" +
-		"case \"$1\" in\n" +
-		"config) printf '%s\\n' \"$" + itemActiveEnv + "\";;\n" +
-		"install) exit \"$" + itemInstallEnv + "\";;\n" +
-		"*) echo unexpected >&2; exit 9;;\nesac\n"
-	if err := os.WriteFile(filepath.Join(fx.dir, "npm"), []byte(npm), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	fixtureFile(t, filepath.Join(fx.dir, "npm"), `#!/bin/sh
+set -u
+echo "$*" >> "$UPDASH_ITEM_STAMP"
+case "$1" in
+config) echo "$UPDASH_ITEM_ACTIVE" ;;
+install) exit "$UPDASH_ITEM_INSTALL_EXIT" ;;
+*) exit 9 ;;
+esac
+`)
 	t.Setenv(itemStampEnv, fx.stamp)
 	t.Setenv(itemInstallEnv, "0")
 	t.Setenv(itemActiveEnv, filepath.Join(root, "active"))
-	_ = os.Remove(fx.stamp)
 	t.Setenv("PATH", fx.dir)
 	return fx
-}
-
-func (fx itemFixture) activeIs(t *testing.T, prefix string) {
-	t.Helper()
-	t.Setenv(itemActiveEnv, prefix)
 }
 
 func (fx itemFixture) calls(t *testing.T) []string {
@@ -230,7 +210,7 @@ func TestRunUpdate_Item_RefusesWhatItCannotPositivelyTarget(t *testing.T) {
 	}{
 		{name: "unverified", item: &model.Item{Name: "Codex", Category: model.CatAgent, Status: model.StatusUnverified, CurrentVer: "installed", Error: "probe failed"}, want: "installed version could not be verified"},
 		{name: "error", item: &model.Item{Name: "Codex", Category: model.CatAgent, Status: model.StatusError, CurrentVer: "error", Error: "boom"}, want: "boom"},
-		{name: "shadowed opencode", item: &model.Item{Name: "OpenCode", Category: model.CatAgent, Status: model.StatusInfo, CurrentVer: "1.19.6", Log: "shadowed: /a/opencode (v1.19.6) on PATH hides the newer v2.4.2 at ~/.opencode/bin/opencode"}, want: "shadowed:"},
+		{name: "shadowed opencode", item: &model.Item{Name: "OpenCode", AgentInstall: model.AgentInstall{Method: model.AgentInstallBatchOnly}, Category: model.CatAgent, Status: model.StatusInfo, CurrentVer: "1.19.6", Log: "shadowed: /a/opencode (v1.19.6) on PATH hides the newer v2.4.2 at ~/.opencode/bin/opencode"}, want: "shadowed:"},
 		{name: "freshness not verified", item: &model.Item{Name: "Grok", Category: model.CatAgent, Status: model.StatusInfo, CurrentVer: "1.0.0"}, want: "freshness not verified"},
 	}
 	for _, tc := range cases {
@@ -302,7 +282,7 @@ func TestRunUpdate_Item_DryRunNamesTheIdentifiedInstall(t *testing.T) {
 func TestRunUpdate_Item_ActivePrefixIsSaidSo(t *testing.T) {
 	restoreHooks(t)
 	fx := writeItemFixture(t, false)
-	fx.activeIs(t, fx.legacy)
+	t.Setenv(itemActiveEnv, fx.legacy)
 	itemScan(t, []*model.Item{codexRow(model.StatusOutdated)})
 	mustNotUpdate(t)
 

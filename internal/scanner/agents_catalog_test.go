@@ -157,7 +157,7 @@ func TestApplyNpmOutdated_FailureDoesNotMarkFresh(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected probe error")
 			}
-			resolveAgentFreshness(t.Context(), []*model.Item{it}, agentCatalog(), installed)
+			markNpmManagedUnverified([]*model.Item{it}, installed, err)
 			if it.Status != model.StatusUnverified || it.Error == "" {
 				t.Fatalf("managed agent must stay unverified: %+v", it)
 			}
@@ -177,7 +177,7 @@ func TestApplyNpmOutdated_EmptySuccessMarksFresh(t *testing.T) {
 			if err := applyNpmOutdatedToAgents(context.Background(), []*model.Item{it}, agentCatalog(), installed); err != nil {
 				t.Fatal(err)
 			}
-			resolveAgentFreshness(t.Context(), []*model.Item{it}, agentCatalog(), installed)
+			markNpmManagedFresh([]*model.Item{it}, installed)
 			if it.Status != model.StatusOK {
 				t.Fatalf("empty outdated payload must mark fresh: %+v", it)
 			}
@@ -186,7 +186,7 @@ func TestApplyNpmOutdated_EmptySuccessMarksFresh(t *testing.T) {
 }
 
 func copilotInfoItem() *model.Item {
-	return &model.Item{AgentInstall: model.AgentInstall{Method: model.AgentInstallNpmActive},
+	return &model.Item{
 		Name: "Copilot CLI", Category: model.CatAgent,
 		Status: model.StatusInfo, PackageID: "@github/copilot", CurrentVer: "1.0.90",
 	}

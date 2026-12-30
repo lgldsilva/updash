@@ -14,6 +14,16 @@ const openCodeNpmPackage = scanner.OpenCodePackageV1
 // can describe an installation without touching the machine.
 var openCodeInstall = scanner.OpenCodeInstall
 
+func openCodeItemV2(item *model.Item) bool {
+	if item == nil {
+		return false
+	}
+	if item.PackageID == scanner.OpenCodePackageV2 {
+		return true
+	}
+	return scanner.OpenCodeMajor(item.CurrentVer) >= 2
+}
+
 // Both majors use the same curl destination. Only the canonical launcher
 // may select that method. The installed major decides the npm channel.
 func openCodeUpgradePlan(base []string, item *model.Item) CommandPlan {
@@ -27,16 +37,15 @@ func openCodeUpgradePlan(base []string, item *model.Item) CommandPlan {
 	if info.SystemPackage != "" {
 		return manualPlan(fmt.Sprintf("OpenCode at %s is owned by the system package manager (%s) — update it there", info.BinPath, info.SystemPackage))
 	}
-	if item != nil && item.AgentInstall.Method == model.AgentInstallOwnUpdater && len(base) > 0 {
-		if method := scanner.GlobalAgentManager(info.BinPath, item.PackageID); method != "" {
-			return openCodeMethodPlan(base, method)
+	if item != nil {
+		switch item.AgentInstall.Method {
+		case model.AgentInstallNpmActive, model.AgentInstallNpmOther:
+			return openCodeNpmPlan(item, info)
+		case model.AgentInstallBun:
+			info.Method = scanner.OpenCodeMethodBun
+		case model.AgentInstallPnpm:
+			info.Method = scanner.OpenCodeMethodPnpm
 		}
-	}
-	if info.Method == scanner.OpenCodeMethodNpm || (item != nil && item.AgentInstall.Prefix != "") {
-		return openCodeNpmPlan(item, info)
-	}
-	if info.Method == scanner.OpenCodeMethodBun || info.Method == scanner.OpenCodeMethodPnpm {
-		return manualPlan("unsupported OpenCode installation: " + info.Method)
 	}
 	if info.Method == scanner.OpenCodeMethodCurl && !scanner.OpenCodeCanonicalCurl(info.BinPath) {
 		return manualPlan(openCodeStandaloneReason(info, item))
@@ -55,7 +64,7 @@ func openCodeNpmPlan(item *model.Item, info scanner.OpenCodeInstallInfo) Command
 	if openCodeItemV2(item) {
 		pkg = scanner.OpenCodePackageV2
 	}
-	if item == nil || item.AgentInstall.Prefix == "" || item.PackageID != pkg {
+	if item.AgentInstall.Prefix == "" || item.PackageID != pkg {
 		return manualPlan("OpenCode npm package ownership not confirmed")
 	}
 	plan := npmAgentPlan(item.AgentInstall.Prefix, pkg)
@@ -67,16 +76,6 @@ func openCodeNpmPlan(item *model.Item, info scanner.OpenCodeInstallInfo) Command
 		return openCodeMethodPlan(scanner.AgentUpdateCommand(item.Name), scanner.OpenCodeMethodNpm)
 	}
 	return plan
-}
-
-func openCodeItemV2(item *model.Item) bool {
-	if item == nil {
-		return false
-	}
-	if item.PackageID == scanner.OpenCodePackageV2 {
-		return true
-	}
-	return scanner.OpenCodeMajor(item.CurrentVer) >= 2
 }
 
 func openCodeMethodPlan(base []string, method string) CommandPlan {

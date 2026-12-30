@@ -11,8 +11,11 @@ const (
 	// AgentInstallNpmOther: an npm prefix that is not the active one owns it.
 	AgentInstallNpmOther
 	AgentInstallOwnUpdater
-	// AgentInstallOther: any other layout (Homebrew, a standalone download,
-	// bun/pnpm, pipx, a distro package).
+	AgentInstallBun
+	AgentInstallPnpm
+	// AgentInstallBatchOnly: stable launcher, unconfirmed owner. Only the
+	// catalog updater can act on it, never --item or an npm install.
+	AgentInstallBatchOnly
 	AgentInstallOther
 )
 

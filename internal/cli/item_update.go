@@ -100,6 +100,9 @@ func agentItemRow(summaries []*model.SourceSummary, name string) *model.Item {
 // itself (a shadowed OpenCode copy) that no update of the PATH entry solves.
 // "" means the row may proceed.
 func itemRefusal(item *model.Item) string {
+	if item.AgentInstall.Method == model.AgentInstallBatchOnly && item.Log == "" {
+		return updater.UnconfirmedAgentMessage(item)
+	}
 	switch item.Status {
 	case model.StatusError:
 		return fmt.Sprintf("%s: %s", item.Name, probeLine(item))
@@ -142,35 +145,11 @@ func singleBatchPlan(batch *updater.PreparedUpdateBatch) updater.CommandPlan {
 // with recounted totals, so neither the update nor its verification can be
 // swayed by another agent's state. nil when the agent has no row.
 func restrictToAgentItem(summaries []*model.SourceSummary, name string) []*model.SourceSummary {
-	for _, s := range summaries {
-		if s == nil {
-			continue
-		}
-		for _, it := range s.Items {
-			if it == nil || it.Category != model.CatAgent || it.Name != name {
-				continue
-			}
-			kept := *s
-			kept.Items = []*model.Item{it}
-			kept.Total, kept.Outdated, kept.OK, kept.ErrorCount, kept.Unverified, kept.Info, kept.Held = 1, 0, 0, 0, 0, 0, 0
-			switch it.Status {
-			case model.StatusOutdated, model.StatusCleanCandidate:
-				kept.Outdated++
-			case model.StatusOK:
-				kept.OK++
-			case model.StatusError:
-				kept.ErrorCount++
-			case model.StatusUnverified:
-				kept.Unverified++
-			case model.StatusInfo:
-				kept.Info++
-			case model.StatusHeld:
-				kept.Held++
-			}
-			return []*model.SourceSummary{&kept}
-		}
+	it := agentItemRow(summaries, name)
+	if it == nil {
+		return nil
 	}
-	return nil
+	return []*model.SourceSummary{scanner.AgentSummary(it)}
 }
 
 // rejectItem guards the commands --item does not belong to; parseArgs already

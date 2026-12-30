@@ -123,6 +123,11 @@ func agentManualReason(item *model.Item) string {
 	return "manual reinstall / app update"
 }
 
+// UnconfirmedAgentMessage is also shown for an already-current --item.
+func UnconfirmedAgentMessage(item *model.Item) string {
+	return fmt.Sprintf("%s at %s: installation not confirmed for --item — try updash --update --only agent", item.Name, item.AgentInstall.BinPath)
+}
+
 // PrepareAgentItem shares the batch planner and its hold/elevation policy.
 func PrepareAgentItem(ctx context.Context, item *model.Item, held []*model.Item) (*PreparedUpdateBatch, string, error) {
 	batch, err := PrepareUpdateBatch(ctx, model.CatAgent, append([]*model.Item{item}, held...))
@@ -131,6 +136,9 @@ func PrepareAgentItem(ctx context.Context, item *model.Item, held []*model.Item)
 	}
 	if len(batch.items) != 1 || batch.items[0] != item || len(batch.plans) != 1 {
 		return nil, "", fmt.Errorf("--item needs exactly one agent to update")
+	}
+	if item.AgentInstall.Method == model.AgentInstallBatchOnly {
+		batch.plans[0] = manualPlan(UnconfirmedAgentMessage(item))
 	}
 	plan := batch.plans[0]
 	switch {

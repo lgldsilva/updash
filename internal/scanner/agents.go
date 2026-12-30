@@ -25,6 +25,11 @@ func AgentSelection(name string) Selection {
 	return Selection{scope: ScopeUpdate, only: string(model.CatAgent), sources: []Source{&AgentSource{only: name}}}
 }
 
+// AgentSummary counts only the selected row, including on verification.
+func AgentSummary(it *model.Item) *model.SourceSummary {
+	return buildSummary(&AgentSource{}, []*model.Item{it}, nil)
+}
+
 func (s *AgentSource) Category() model.Category { return model.CatAgent }
 func (s *AgentSource) Label() string            { return "AI Agents" }
 func (s *AgentSource) Icon() string             { return "🤖" }
@@ -249,19 +254,32 @@ func (s *AgentSource) Scan(ctx context.Context, plat model.PlatformInfo) ([]*mod
 		return []*model.Item{infoItem("agents", model.CatAgent, verNoneInstalled)}, nil
 	}
 	items := probeAgentsConcurrently(ctx, plat, installed)
-	for i, it := range items {
+	for _, it := range items {
 		it.AgentInstall = AgentInstallOf(it)
-		if it.AgentInstall.BinPath != paths[i].BinPath || it.AgentInstall.Resolved != paths[i].Resolved || it.AgentInstall.Resolved == "" {
-			it.Status, it.Error = model.StatusUnverified, "agent installation changed during version probe"
-		}
 	}
 	if plat.HasNpm {
-		classifyActivePrefix(ctx, items)
-		resolveAgentFreshness(ctx, items, catalog, npmInstalledVersions(ctx))
+		installedVersions := npmInstalledVersions(ctx)
+		filterAgentInventory(ctx, items, installedVersions)
+		if err := applyNpmOutdatedToAgents(ctx, items, catalog, installedVersions); err != nil {
+			// A failed or unreadable `npm outdated` is not "nothing is
+			// outdated". Leave managed agents unverified instead of OK.
+			markNpmManagedUnverified(items, installedVersions, err)
+		} else {
+			// npm omits up-to-date packages from `npm outdated`, so a managed
+			// agent absent from a successful merge is affirmatively fresh.
+			markNpmManagedFresh(items, installedVersions)
+		}
+		resolveRegistryLatestFrom(ctx, items, catalog, nameSet(installedVersions))
 	}
 	applyOpenCodeShadow(ctx, items)
-	for _, it := range items {
-		if !plat.HasNpm && it.Status == model.StatusInfo && it.PackageID != "" && it.Log == "" {
+	// CLI probes, registry queries and the shadow check can all race a PATH change.
+	for i, it := range items {
+		inst := it.AgentInstall
+		if inst.BinPath != paths[i].BinPath || inst.Resolved != paths[i].Resolved || !SameAgentInstall(inst, AgentInstallOf(it)) {
+			it.Status, it.Error = model.StatusUnverified, "agent installation changed during version probe"
+			continue
+		}
+		if !plat.HasNpm && it.AgentInstall.Method != model.AgentInstallBatchOnly && it.Status == model.StatusInfo && it.PackageID != "" && it.Log == "" {
 			it.Status, it.Error = model.StatusUnverified, "npm unavailable for version check"
 		}
 		if it.AgentInstall.Method == model.AgentInstallOther && AgentKeepPolicy(it.Name) == "" {
@@ -344,45 +362,66 @@ func npmInstalledVersions(ctx context.Context) map[string]string {
 	return versions
 }
 
-// Probe the active prefix at most once, and only for confirmed packages.
-func classifyActivePrefix(ctx context.Context, items []*model.Item) {
+// A confirmed npm installation can use the inventory only when its prefix
+// and version agree. Unconfirmed own updaters keep the original batch probe:
+// npm outdated for listed packages, npm view otherwise.
+func filterAgentInventory(ctx context.Context, items []*model.Item, inventory map[string]string) {
 	active := sync.OnceValue(func() string { return activeNpmPrefix(ctx) })
 	for _, it := range items {
-		if it != nil && it.AgentInstall.Prefix != "" && sameDir(it.AgentInstall.Prefix, active()) {
-			it.AgentInstall.Method = model.AgentInstallNpmActive
+		inst := &it.AgentInstall
+		if inst.Method == model.AgentInstallBatchOnly {
+			continue
 		}
+		if inst.Prefix != "" && sameDir(inst.Prefix, active()) {
+			inst.Method = model.AgentInstallNpmActive
+			if normalizeAgentVer(inventory[it.PackageID]) == normalizeAgentVer(it.CurrentVer) {
+				continue
+			}
+		}
+		delete(inventory, it.PackageID)
 	}
 }
 
-// Only an inventory matching the actual executable can vouch for it.
-// Missing, stale and other-prefix inventories fall through to npm view.
-func resolveAgentFreshness(ctx context.Context, items []*model.Item, catalog []agentDef, inventory map[string]string) {
-	var managed []*model.Item
-	for _, it := range items {
-		if npmInventoryMatches(it, inventory) {
-			managed = append(managed, it)
-		}
+func nameSet(versions map[string]string) map[string]bool {
+	set := make(map[string]bool, len(versions))
+	for name := range versions {
+		set[name] = true
 	}
-	err := applyNpmOutdatedToAgents(ctx, managed, catalog, inventory)
-	for _, it := range managed {
-		if it.Status != model.StatusInfo {
+	return set
+}
+
+// markNpmManagedFresh affirms agents whose npm package is installed and was
+// not flagged by a successful npm-outdated merge: their installed version
+// equals the latest npm knows about.
+func markNpmManagedFresh(items []*model.Item, installedVersions map[string]string) {
+	for _, it := range items {
+		if it == nil || it.Status != model.StatusInfo || it.PackageID == "" {
 			continue
 		}
-		if err != nil {
-			it.Status, it.Error = model.StatusUnverified, errCause(err)
-		} else {
+		if _, managed := installedVersions[it.PackageID]; managed {
 			it.Status = model.StatusOK
 		}
 	}
-	resolveRegistryLatestFrom(ctx, items, catalog, inventory)
 }
 
-func npmInventoryMatches(it *model.Item, inventory map[string]string) bool {
-	if it == nil || it.AgentInstall.Method != model.AgentInstallNpmActive {
-		return false
+// markNpmManagedUnverified records that the npm-outdated probe could not be
+// trusted. Only StatusInfo rows are touched: a version probe that already
+// failed stays unverified with its own cause.
+func markNpmManagedUnverified(items []*model.Item, installedVersions map[string]string, cause error) {
+	msg := errCause(cause)
+	if msg == "" {
+		msg = "npm outdated probe failed"
 	}
-	v := inventory[it.PackageID]
-	return v != "" && normalizeAgentVer(v) == normalizeAgentVer(it.CurrentVer)
+	for _, it := range items {
+		if it == nil || it.Status != model.StatusInfo || it.PackageID == "" {
+			continue
+		}
+		if _, managed := installedVersions[it.PackageID]; !managed {
+			continue
+		}
+		it.Status = model.StatusUnverified
+		it.Error = msg
+	}
 }
 
 // applyNpmOutdatedToAgents merges `npm outdated -g` (batched by explicit name)
@@ -485,11 +524,12 @@ func applyLatestToAgents(items []*model.Item, catalog []agentDef, latestByPkg ma
 	}
 }
 
-// resolveRegistryLatestFrom resolves registry latest versions in
-// bounded-parallel probes (they are network-bound with a per-probe budget;
-// a serial loop over many non-npm agents sums several seconds of latency).
-// trusted items were already decided by the active-prefix npm merge.
-func resolveRegistryLatestFrom(ctx context.Context, items []*model.Item, catalog []agentDef, inventory map[string]string) {
+// resolveRegistryLatestFrom resolves registry latest versions with a pre-fetched
+// global-npm package set (allows callers to overlap it with other npm work).
+// Registry probes fan out bounded-parallel: they are network-bound with a
+// per-probe budget, and a serial loop over many non-npm agents sums several
+// seconds of avoidable latency.
+func resolveRegistryLatestFrom(ctx context.Context, items []*model.Item, catalog []agentDef, installed map[string]bool) {
 	defByName := make(map[string]agentDef, len(catalog))
 	for _, a := range catalog {
 		defByName[a.name] = a
@@ -515,11 +555,9 @@ func resolveRegistryLatestFrom(ctx context.Context, items []*model.Item, catalog
 		}
 		// PackageID wins over the catalog default so OpenCode v2 asks
 		// @opencode/cli even when the preserved v1 package opencode-ai is
-		// still installed globally. An installation the active prefix owns
-		// (trusted) was decided by the npm merge; any other copy — another
-		// prefix, a non-npm binary — is compared against the registry.
+		// still installed globally.
 		pkg := agentFreshnessPackage(it, a)
-		if pkg == "" || npmInventoryMatches(it, inventory) {
+		if pkg == "" || installed[pkg] {
 			continue
 		}
 		a.npmPackage = pkg

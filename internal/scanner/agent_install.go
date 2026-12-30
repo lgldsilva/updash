@@ -23,22 +23,24 @@ func IdentifyAgentInstall(it *model.Item, binPath string) model.AgentInstall {
 	}
 	inst.Resolved = resolved
 	inst.Method = model.AgentInstallOther
-	_, npmOnly := AgentNpmInstallTarget(it.Name)
-	own := !npmOnly && len(AgentUpdateCommand(it.Name)) != 0
-	if own && (binPath == resolved || !hasNodeModules(binPath)) && GlobalAgentManager(resolved, it.PackageID) != "" {
-		inst.Method = model.AgentInstallOwnUpdater
+	foreign := foreignAgentPath(binPath) || foreignAgentPath(resolved)
+	if !foreign {
+		inst.Prefix, inst.ShimTarget = agentNpmPrefix(resolved, it.PackageID)
+		if inst.Prefix != "" {
+			inst.Method = model.AgentInstallNpmOther
+			return inst
+		}
+	}
+	if cmd := AgentUpdateCommand(it.Name); len(cmd) == 0 || cmd[0] == binNpm {
 		return inst
 	}
-	if foreignAgentPath(binPath) || foreignAgentPath(resolved) {
+	switch {
+	case strings.Contains(strings.ToLower(filepath.ToSlash(binPath)), "/node_modules/.bin/"):
 		return inst
-	}
-	inst.Prefix, inst.ShimTarget = agentNpmPrefix(resolved, it.PackageID)
-	if inst.Prefix != "" {
-		inst.Method = model.AgentInstallNpmOther
-		return inst
-	}
-	if own && !hasNodeModules(resolved) && !strings.EqualFold(filepath.Ext(resolved), ".cmd") {
-		inst.Method = model.AgentInstallOwnUpdater
+	case hasNodeModules(resolved):
+		inst.Method = nodeAgentMethod(resolved, it.PackageID)
+	default:
+		inst.Method = launcherMethod(resolved, foreign || hasNodeModules(binPath))
 	}
 	return inst
 }
@@ -92,12 +94,9 @@ func ManualAgentNames() []string {
 // display name, ignoring case and surrounding whitespace. Partial matches
 // are refused: two agents must never share one update.
 func ResolveAgentName(raw string) (string, error) {
-	want := strings.ToLower(strings.TrimSpace(raw))
-	if want == "" {
-		return "", ErrUnknownAgent
-	}
+	want := strings.TrimSpace(raw)
 	for _, a := range agentCatalog() {
-		if strings.ToLower(a.name) == want {
+		if strings.EqualFold(a.name, want) {
 			return a.name, nil
 		}
 	}
@@ -106,10 +105,7 @@ func ResolveAgentName(raw string) (string, error) {
 
 // AgentBinary returns the executable name a catalog agent is probed by.
 func AgentBinary(name string) string {
-	a, ok := lookupAgentDef(name)
-	if !ok {
-		return ""
-	}
+	a, _ := lookupAgentDef(name)
 	return a.binary
 }
 
@@ -117,13 +113,11 @@ func AgentBinary(name string) string {
 // generic `npm install -g <pkg>` (no updater of its own) and names that
 // package. Those are the agents whose copy the npm prefix decides. Crush uses the same path.
 func AgentNpmInstallTarget(name string) (string, bool) {
-	a, ok := lookupAgentDef(name)
-	if !ok || a.mode != agentUpdateAuto || a.npmPackage == "" {
+	cmd := AgentUpdateCommand(name)
+	if len(cmd) == 0 || cmd[0] != binNpm {
 		return "", false
 	}
-	if len(a.updateCmd) > 0 && strings.Join(a.updateCmd, " ") != strings.Join(npmGlobalInstallCmd(a.npmPackage), " ") {
-		return "", false
-	}
+	a, _ := lookupAgentDef(name)
 	return a.npmPackage, true
 }
 
@@ -142,8 +136,7 @@ func AgentIdentityProblem(before, after *model.Item) string {
 // Only the version component may change. Skips and preflight stay strict.
 func pnpmStoreUpdated(before, after *model.Item) bool {
 	if before.Status != model.StatusDone || after == nil || after.Status != model.StatusOK ||
-		before.AgentInstall.Method != model.AgentInstallOwnUpdater || before.PackageID != after.PackageID ||
-		GlobalAgentManager(after.AgentInstall.Resolved, after.PackageID) != OpenCodeMethodPnpm {
+		before.AgentInstall.Method != model.AgentInstallPnpm || before.PackageID != after.PackageID {
 		return false
 	}
 	store := func(it *model.Item) string {
