@@ -3,8 +3,10 @@ package scanner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -12,10 +14,21 @@ import (
 	"sync"
 
 	"github.com/lgldsilva/updash/internal/model"
+	"golang.org/x/mod/semver"
 )
 
 // AgentSource scans AI coding assistant tools.
-type AgentSource struct{}
+type AgentSource struct{ only string }
+
+// AgentSelection limits both the initial scan and verification to one catalog entry.
+func AgentSelection(name string) Selection {
+	return Selection{scope: ScopeUpdate, only: string(model.CatAgent), sources: []Source{&AgentSource{only: name}}}
+}
+
+// AgentSummary counts only the selected row, including on verification.
+func AgentSummary(it *model.Item) *model.SourceSummary {
+	return buildSummary(&AgentSource{}, []*model.Item{it}, nil)
+}
 
 func (s *AgentSource) Category() model.Category { return model.CatAgent }
 func (s *AgentSource) Label() string            { return "AI Agents" }
@@ -26,6 +39,9 @@ const (
 	policyManual     = "manual reinstall / app update"
 	verNoneInstalled = "none installed"
 )
+
+// Registry and outdated fields contain a version, unlike free-form --version output.
+var publishedVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
 
 var semverRE = regexp.MustCompile(`\d+\.\d+\.\d+[a-zA-Z0-9.-]*`)
 
@@ -113,8 +129,7 @@ func agentCatalog() []agentDef {
 		// npm-managed fallback installs the new version.
 		{name: "Copilot CLI", binary: binCopilot, verCmd: []string{binCopilot, flagVersion}, mode: agentUpdateAuto, npmPackage: "@github/copilot"},
 		// Crush is npm-published (@charmland/crush) but frequently installed
-		// into a non-default prefix; the updater resolves the owning prefix at
-		// plan time (agentPlans hook).
+		// into a non-default prefix; the scanner identifies the owning prefix.
 		{name: "Crush", binary: "crush", verCmd: []string{"crush", flagVersion}, mode: agentUpdateAuto, npmPackage: "@charmland/crush"},
 		{name: "Cursor", binary: binCursor, verCmd: []string{binCursor, flagVersion}, mode: agentUpdateManual},
 		{name: binPi, binary: binPi, verCmd: []string{binPi, flagVersion}, mode: agentUpdateAuto, npmPackage: "@earendil-works/pi-coding-agent", updateCmd: npmGlobalInstallCmd("@earendil-works/pi-coding-agent")},
@@ -224,8 +239,14 @@ func ClassifyAgyUpdateOutput(out string) string {
 func (s *AgentSource) Scan(ctx context.Context, plat model.PlatformInfo) ([]*model.Item, error) {
 	catalog := agentCatalog()
 	var installed []agentDef
+	var paths []model.AgentInstall
 	for _, a := range catalog {
-		if _, err := exec.LookPath(a.binary); err == nil {
+		if s.only != "" && a.name != s.only {
+			continue
+		}
+		if path, err := exec.LookPath(a.binary); err == nil {
+			resolved, _ := filepath.EvalSymlinks(path)
+			paths = append(paths, model.AgentInstall{BinPath: path, Resolved: resolved})
 			installed = append(installed, a)
 		}
 	}
@@ -233,8 +254,12 @@ func (s *AgentSource) Scan(ctx context.Context, plat model.PlatformInfo) ([]*mod
 		return []*model.Item{infoItem("agents", model.CatAgent, verNoneInstalled)}, nil
 	}
 	items := probeAgentsConcurrently(ctx, plat, installed)
+	for _, it := range items {
+		it.AgentInstall = AgentInstallOf(it)
+	}
 	if plat.HasNpm {
 		installedVersions := npmInstalledVersions(ctx)
+		filterAgentInventory(ctx, items, installedVersions)
 		if err := applyNpmOutdatedToAgents(ctx, items, catalog, installedVersions); err != nil {
 			// A failed or unreadable `npm outdated` is not "nothing is
 			// outdated". Leave managed agents unverified instead of OK.
@@ -247,6 +272,20 @@ func (s *AgentSource) Scan(ctx context.Context, plat model.PlatformInfo) ([]*mod
 		resolveRegistryLatestFrom(ctx, items, catalog, nameSet(installedVersions))
 	}
 	applyOpenCodeShadow(ctx, items)
+	// CLI probes, registry queries and the shadow check can all race a PATH change.
+	for i, it := range items {
+		inst := it.AgentInstall
+		if inst.BinPath != paths[i].BinPath || inst.Resolved != paths[i].Resolved || !SameAgentInstall(inst, AgentInstallOf(it)) {
+			it.Status, it.Error = model.StatusUnverified, "agent installation changed during version probe"
+			continue
+		}
+		if !plat.HasNpm && it.AgentInstall.Method != model.AgentInstallBatchOnly && it.Status == model.StatusInfo && it.PackageID != "" && it.Log == "" {
+			it.Status, it.Error = model.StatusUnverified, "npm unavailable for version check"
+		}
+		if it.AgentInstall.Method == model.AgentInstallOther && AgentKeepPolicy(it.Name) == "" {
+			it.Status, it.Error = model.StatusUnverified, it.Name+" at "+it.AgentInstall.BinPath+" is not managed by npm or a supported updater — use its own installer"
+		}
+	}
 	return items, nil
 }
 
@@ -295,8 +334,9 @@ func probeAgentItem(ctx context.Context, plat model.PlatformInfo, a agentDef) *m
 	}
 	var ok bool
 	it.CurrentVer, ok = probeAgentVersionOK(ctx, a.verCmd)
-	if !ok {
+	if !ok || it.CurrentVer == "" || (a.mode == agentUpdateAuto && !semverRE.MatchString(it.CurrentVer)) {
 		it.Status = model.StatusUnverified
+		it.Error = "no readable version from --version"
 		return it
 	}
 	if a.binary == binOpenCode {
@@ -320,6 +360,26 @@ func npmInstalledVersions(ctx context.Context) map[string]string {
 		return nil
 	}
 	return versions
+}
+
+// A confirmed npm installation can use the inventory only when its prefix
+// and version agree. Unconfirmed own updaters keep the original batch probe:
+// npm outdated for listed packages, npm view otherwise.
+func filterAgentInventory(ctx context.Context, items []*model.Item, inventory map[string]string) {
+	active := sync.OnceValue(func() string { return activeNpmPrefix(ctx) })
+	for _, it := range items {
+		inst := &it.AgentInstall
+		if inst.Method == model.AgentInstallBatchOnly {
+			continue
+		}
+		if inst.Prefix != "" && sameDir(inst.Prefix, active()) {
+			inst.Method = model.AgentInstallNpmActive
+			if normalizeAgentVer(inventory[it.PackageID]) == normalizeAgentVer(it.CurrentVer) {
+				continue
+			}
+		}
+		delete(inventory, it.PackageID)
+	}
 }
 
 func nameSet(versions map[string]string) map[string]bool {
@@ -438,10 +498,20 @@ func npmOutdatedLatestFor(ctx context.Context, pkgs []string) (map[string]string
 	sort.Strings(pkgs)
 	args := append([]string{"outdated", flagGlobal, flagJSON}, pkgs...)
 	out, err := execCommand(ctx, binNpm, args...)
-	if err != nil && strings.TrimSpace(string(out)) == "" {
+	if err != nil && !isExitCode(err, 1) {
 		return nil, err
 	}
-	return parseNpmOutdatedLatest(out)
+	latest, parseErr := parseNpmOutdatedLatest(out)
+	if parseErr != nil {
+		return nil, parseErr
+	}
+	if err != nil && len(latest) == 0 {
+		return nil, err
+	}
+	if strings.TrimSpace(string(out)) == "null" {
+		return nil, errors.New("npm outdated returned null")
+	}
+	return latest, nil
 }
 
 func applyLatestToAgents(items []*model.Item, catalog []agentDef, latestByPkg map[string]string) {
@@ -495,12 +565,12 @@ func resolveRegistryLatestFrom(ctx context.Context, items []*model.Item, catalog
 	}
 	probeBounded(len(targets), registryProbeConcurrency, func(i int) {
 		t := targets[i]
-		if latest := registryLatest(ctx, t.a); latest != "" {
+		if latest := registryLatest(ctx, t.a); publishedVersion.MatchString(latest) {
 			ApplyAgentOutdated(t.it, latest)
 		} else if t.it.Status != model.StatusUnverified {
 			// The probe could not confirm a version: do not leave the item
 			// claiming an affirmative status it never verified.
-			t.it.Status = model.StatusUnverified
+			t.it.Status, t.it.Error = model.StatusUnverified, "could not confirm the latest version"
 		}
 	})
 }
@@ -578,9 +648,14 @@ func ApplyAgentOutdated(it *model.Item, latest string) {
 	it.Status = model.StatusOutdated
 }
 
-// compareAgentVersions compares numeric semver cores. Unknown formats return
-// -1 so that a newly discovered version remains visible instead of hidden.
+// Use SemVer precedence, retaining the numeric fallback for nonstandard CLIs.
+// Unknown formats return -1 so a newly discovered version remains visible.
 func compareAgentVersions(current, latest string) int {
+	// x/mod also accepts shortened versions such as v2.0.
+	full := func(v string) bool { return strings.Count(v, ".") >= 2 && semver.IsValid("v"+v) }
+	if full(current) && full(latest) {
+		return semver.Compare("v"+current, "v"+latest)
+	}
 	parse := func(v string) ([]int, bool) {
 		core := strings.SplitN(v, "-", 2)[0]
 		parts := strings.Split(core, ".")

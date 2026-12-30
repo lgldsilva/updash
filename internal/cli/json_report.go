@@ -230,6 +230,10 @@ func collectMatching(dest *[]ReportItem, s *model.SourceSummary, status model.St
 }
 
 func itemToReport(it *model.Item) ReportItem {
+	prefix := it.Prefix
+	if it.AgentInstall.Method == model.AgentInstallNpmOther {
+		prefix = it.AgentInstall.Prefix
+	}
 	return ReportItem{
 		Name:        it.Name,
 		Category:    string(it.Category),
@@ -240,7 +244,7 @@ func itemToReport(it *model.Item) ReportItem {
 		Reclaimable: it.Reclaimable,
 		KeepPolicy:  it.KeepPolicy,
 		PackageID:   it.PackageID,
-		Prefix:      it.Prefix,
+		Prefix:      prefix,
 		RemoveCount: it.RemoveCount,
 		HoldReason:  it.HoldReason,
 	}

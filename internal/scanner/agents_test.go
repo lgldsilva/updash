@@ -142,3 +142,25 @@ func TestParseAgentVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentPrereleasePrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		current, latest string
+		outdated        bool
+	}{
+		{"2.0.0-beta.1", "2.0.0", true},
+		{"2.0.0-beta.2", "2.0.0-beta.10", true},
+		{"2.0.0-beta", "2.0.0-rc.1", true},
+		{"2.0.0", "2.0.0-rc.1", false},
+		{"2.0.0+one", "2.0.0+two", false},
+		{"nightly", "2.0.0", true},
+		{"2.0", "2.0.0", true}, // an incomplete version cannot confirm freshness
+		{"2026.01.02-dev", "2025.12.31", false},
+	} {
+		it := &model.Item{Name: "OpenCode", CurrentVer: tc.current, Status: model.StatusInfo}
+		ApplyAgentOutdated(it, tc.latest)
+		if (it.Status == model.StatusOutdated) != tc.outdated {
+			t.Errorf("%s -> %s: got %v", tc.current, tc.latest, it.Status)
+		}
+	}
+}

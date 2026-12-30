@@ -255,7 +255,7 @@ func (s *State) collectOutdatedItems(selectedOnly bool) []*model.Item {
 			skipped++
 			continue
 		}
-		if source, ok := resolveSource(s.Summaries, it); !ok || sourceIsInconclusive(s.Summaries, source) {
+		if source, ok := resolveSource(s.Summaries, it); !ok || itemBlockedBySource(s.Summaries, source, it) {
 			inconclusive++
 			continue
 		}
@@ -303,9 +303,11 @@ func IsManualOnlyItem(it *model.Item) bool {
 func (s *State) LogUpdateResults(results []*updater.Result) {
 	for _, r := range results {
 		switch {
+		case r.Success && r.Item.Category == model.CatAgent && scanner.AgentUpdatesWithoutFreshness(r.Item.Name):
+			s.AddLog(r.Item.Name+": update command completed (freshness not verified)", true)
 		case r.Success:
 			s.AddLog(fmt.Sprintf("✓ %s: updated", r.Item.Name), true)
-		case updater.IsHoldBlocked(r):
+		case updater.IsHoldBlocked(r), r.Item.Category == model.CatAgent && strings.HasPrefix(r.Error, "⊘ "):
 			s.AddLog(fmt.Sprintf("%s — %s", r.Item.Name, truncatePlain(r.Error, 120)), false)
 		case IsManualOnlyItem(r.Item):
 			s.AddLog(fmt.Sprintf("⊘ %s: manual only — %s", r.Item.Name, updater.SuggestCommand(r.Item)), false)
@@ -322,7 +324,7 @@ func countResults(results []*updater.Result) (ok, fail int) {
 		switch {
 		case r.Success:
 			ok++
-		case IsManualOnlyItem(r.Item), updater.IsHoldBlocked(r):
+		case IsManualOnlyItem(r.Item), updater.IsHoldBlocked(r), r.Item.Category == model.CatAgent && strings.HasPrefix(r.Error, "⊘ "):
 			// skipped, not failed
 		default:
 			fail++
@@ -356,6 +358,7 @@ func (s *State) showUpdateConfirm(items []*model.Item) bool {
 	s.ConfirmMsg = confirmMessage("Update", items)
 	s.PendingUpdateItems = items
 	s.PendingUpdateBatches = groups
+	s.mixedAgentUpdate = false
 	s.PendingUpdateRequiresElevation = preparedGroupsRequireElevation(groups)
 	s.ConfirmCmd = func(program Sender) tea.Cmd {
 		return s.startUpdateAll(groups, program)
@@ -493,11 +496,13 @@ func (s *State) startUpdateAll(groups []*preparedUpdateGroup, program Sender) te
 			if len(group.batch.Items()) == 0 {
 				continue
 			}
-			ok, fail, n := runUpdateGroup(env, group, done, total, program)
+			ok, fail, n := runUpdateGroup(&env, group, done, total, program)
 			success += ok
 			failed += fail
 			done += n
-			rescanCategory(env.ctx, env.platform, program, env.generation, group.source.Category, false)
+			if group.category != model.CatAgent {
+				rescanCategory(env.ctx, env.platform, program, env.generation, group.source.Category, false)
+			}
 		}
 	}()
 	return s.EnsureTick() // spinner animation runs on the single tick chain (see onTick)
@@ -505,7 +510,7 @@ func (s *State) startUpdateAll(groups []*preparedUpdateGroup, program Sender) te
 
 // runUpdateGroup runs one category batch on the worker goroutine. It only
 // touches the env snapshot and item copies — never State.
-func runUpdateGroup(env workerEnv, group *preparedUpdateGroup, done, total int, program Sender) (ok, fail, n int) {
+func runUpdateGroup(env *workerEnv, group *preparedUpdateGroup, done, total int, program Sender) (ok, fail, n int) {
 	items := group.batch.Items()
 	program.Send(UpdateBatchDoneMsg{
 		Generation: env.generation,
@@ -515,18 +520,49 @@ func runUpdateGroup(env workerEnv, group *preparedUpdateGroup, done, total int, 
 		Items:    itemIdentities(items),
 	})
 
-	sess, elevErr := tryMASElevation(env, group, program)
+	sess, elevErr := tryMASElevation(*env, group, program)
+	var results []*updater.Result
 	if elevErr != nil {
-		results := resultsAfterElevationDenied(env, group, elevErr, program)
-		ok, fail = countResults(results)
-		program.Send(UpdateBatchDoneMsg{Generation: env.generation, Results: results, Done: done + len(results), Total: total, Source: group.source, Items: itemIdentities(items)})
-		return ok, fail, len(results)
+		results = resultsAfterElevationDenied(*env, group, elevErr, program)
+	} else {
+		env.sess = sess
+		results = execUpdateBatch(*env, group, program)
 	}
-
-	results := execUpdateBatch(env.withSession(sess), group, program)
+	var fresh *model.SourceSummary
+	if group.category == model.CatAgent {
+		fresh = env.retrySource(group.source)
+		verifyAgentResults(results, fresh)
+	}
 	ok, fail = countResults(results)
 	program.Send(UpdateBatchDoneMsg{Generation: env.generation, Results: results, Done: done + len(results), Total: total, Source: group.source, Items: itemIdentities(items)})
+	if fresh != nil && env.ctx.Err() == nil {
+		program.Send(ScanSourceDoneMsg{Generation: env.generation, Summary: fresh, Rescan: true})
+	}
 	return ok, fail, len(results)
+}
+
+func verifyAgentResults(results []*updater.Result, fresh *model.SourceSummary) {
+	rows := make(map[string]*model.Item)
+	if fresh != nil {
+		for _, it := range fresh.Items {
+			if it != nil && it.Category == model.CatAgent {
+				rows[it.Name] = it
+			}
+		}
+	}
+	for _, r := range results {
+		if !r.Success {
+			continue
+		}
+		after := rows[r.Item.Name]
+		reason := scanner.AgentVerificationProblem(r.Item, after)
+		if reason == "" && after.Status == model.StatusOutdated {
+			reason = "still outdated"
+		}
+		if reason != "" {
+			r.Success, r.Error, r.Item.Status = false, reason, model.StatusUnverified
+		}
+	}
 }
 
 // tryMASElevation blocks (on the worker) until sudo is ready for the batch,
@@ -539,13 +575,18 @@ func tryMASElevation(env workerEnv, group *preparedUpdateGroup, program Sender) 
 	}
 	waitCtx, cancel := context.WithTimeout(env.ctx, updater.BatchTimeout(group.category))
 	defer cancel()
-	return waitForElevation(waitCtx, program, env.generation, group.label()+" updates need your administrator password", env.sess)
+	return waitForElevation(waitCtx, program, ElevRequiredMsg{Generation: env.generation, Reason: group.label() + " updates need your administrator password"}, env.sess)
 }
 
-// resultsAfterElevationDenied skips only the elevated npm prefix groups when
+// resultsAfterElevationDenied skips only the elevated agent or npm prefix plans when
 // the rest of the batch can run without sudo. Every other batch fails closed
 // the way a whole-category elevation denial used to.
 func resultsAfterElevationDenied(env workerEnv, group *preparedUpdateGroup, elevErr error, program Sender) []*updater.Result {
+	if batch, ok := group.batch.(*updater.PreparedUpdateBatch); ok && group.category == model.CatAgent {
+		plain := *group
+		plain.batch = batch.SkipElevatedAgents(elevErr.Error())
+		return execUpdateBatch(env, &plain, program)
+	}
 	if batch, ok := npmBatchSkippingElevated(group); ok {
 		opts := updater.SilentOptions()
 		log := newOutputLog(program, env.generation)
@@ -752,6 +793,15 @@ func (s *State) collectCleanCandidates(selectAll bool) []*model.Item {
 	return out
 }
 
+// Each agent owns one exact plan. A failed probe for another agent
+// cannot broaden its scope or change the installation it targets.
+func itemBlockedBySource(summaries []*model.SourceSummary, source SourceIdentity, it *model.Item) bool {
+	if source.Category == model.CatAgent && it.Category == model.CatAgent {
+		return it.Status == model.StatusError || it.Status == model.StatusUnverified
+	}
+	return sourceIsInconclusive(summaries, source)
+}
+
 func sourceIsInconclusive(summaries []*model.SourceSummary, source SourceIdentity) bool {
 	for _, summary := range summaries {
 		if summary.Category != source.Category || summary.Label != source.Label {
@@ -808,7 +858,7 @@ func (s *State) showCleanConfirm(items []*model.Item) {
 func (s *State) itemsHaveInconclusiveSource(summaries []*model.SourceSummary, items []*model.Item) bool {
 	for _, item := range items {
 		source, ok := resolveSource(summaries, item)
-		if ok && sourceIsInconclusive(summaries, source) {
+		if ok && itemBlockedBySource(summaries, source, item) {
 			return true
 		}
 	}

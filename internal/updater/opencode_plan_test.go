@@ -15,6 +15,7 @@ func openCodeBaseCmd() []string { return scanner.AgentUpdateCommand(agentOpenCod
 // A detectable, user-owned install upgrades in place with an explicit method:
 // that is what stops `opencode upgrade` from prompting.
 func TestOpenCodeUpgradePlan_ExplicitMethod(t *testing.T) {
+	t.Setenv("HOME", "/home/u")
 	stubOpenCodeInstall(t, scanner.OpenCodeInstallInfo{
 		Method:  scanner.OpenCodeMethodCurl,
 		BinPath: "/home/u/.opencode/bin/opencode",
@@ -36,9 +37,8 @@ func TestOpenCodeUpgradePlan_SystemPrefixFallsBackToElevatedNpm(t *testing.T) {
 		Method:       scanner.OpenCodeMethodNpm,
 		BinPath:      "/usr/lib/node_modules/opencode-ai/bin/opencode.exe",
 		SystemPrefix: true,
-		NpmPrefix:    "/usr",
 	})
-	plan := openCodeUpgradePlan(openCodeBaseCmd(), nil)
+	plan := openCodeUpgradePlan(openCodeBaseCmd(), scannedOpenCode(t, &model.Item{Name: agentOpenCode}))
 	want := []string{"install", "-g", "--prefix", "/usr", "--allow-scripts=opencode-ai", "opencode-ai@latest"}
 	if plan.Name != npmCommand || !slices.Equal(plan.Args, want) {
 		t.Fatalf("plan = %s %v, want npm %v", plan.Name, plan.Args, want)
@@ -78,9 +78,9 @@ func TestPlanUpdateCommands_OpenCodeMatchesExecution(t *testing.T) {
 		Method:       scanner.OpenCodeMethodNpm,
 		BinPath:      "/usr/lib/node_modules/opencode-ai/bin/opencode",
 		SystemPrefix: true,
-		NpmPrefix:    "/usr",
 	})
 	item := &model.Item{Name: agentOpenCode, Category: model.CatAgent}
+	scannedOpenCode(t, item)
 	plans, err := planUpdateCommands(context.Background(), model.CatAgent, []*model.Item{item}, holdSet{})
 	if err != nil || len(plans) != 1 {
 		t.Fatalf("plans = %v, err = %v", plans, err)
@@ -97,7 +97,6 @@ func TestOpenCodeUpgradePlan_SystemPackageIsManual(t *testing.T) {
 		Method:        scanner.OpenCodeMethodNpm,
 		BinPath:       "/usr/lib/node_modules/opencode-ai/bin/opencode",
 		SystemPrefix:  true,
-		NpmPrefix:     "/usr",
 		SystemPackage: "opencode-bin 1.2.3",
 	})
 	plan := openCodeUpgradePlan(openCodeBaseCmd(), nil)
@@ -116,17 +115,16 @@ func openCodeV2Item(ver string) *model.Item {
 	}
 }
 
-// v1 still treats ~/.local/bin as the curl method. The refusal is v2-only.
-func TestOpenCodeUpgradePlan_V1LocalBinStillCurl(t *testing.T) {
+// The curl installer writes to the canonical path for both majors.
+func TestOpenCodeUpgradePlan_V1LocalBinCannotOverwriteOtherCopy(t *testing.T) {
 	stubOpenCodeInstall(t, scanner.OpenCodeInstallInfo{
 		Method:  scanner.OpenCodeMethodCurl,
 		BinPath: "/home/u/.local/bin/opencode",
 	})
 	item := &model.Item{Name: agentOpenCode, CurrentVer: "1.18.4", PackageID: scanner.OpenCodePackageV1}
-	plan := openCodeUpgradePlan(openCodeBaseCmd(), item)
-	want := []string{"upgrade", "-m", scanner.OpenCodeMethodCurl}
-	if plan.Name != "opencode" || !slices.Equal(plan.Args, want) {
-		t.Fatalf("plan = %s %v, want opencode %v", plan.Name, plan.Args, want)
+	plan := openCodeUpgradePlan(openCodeBaseCmd(), scannedOpenCode(t, item))
+	if plan.Scope != CommandScopeManual || !strings.Contains(plan.Manual, item.PackageID) {
+		t.Fatalf("noncanonical v1 would replace another copy: %+v", plan)
 	}
 }
 
@@ -137,7 +135,7 @@ func TestOpenCodeUpgradePlan_V2StandaloneDoesNotUseCurl(t *testing.T) {
 		Method:  scanner.OpenCodeMethodCurl,
 		BinPath: "/home/u/.local/bin/opencode-v2",
 	})
-	plan := openCodeUpgradePlan(openCodeBaseCmd(), openCodeV2Item("2.0.24"))
+	plan := openCodeUpgradePlan(openCodeBaseCmd(), scannedOpenCode(t, openCodeV2Item("2.0.24")))
 	if plan.Scope != CommandScopeManual {
 		t.Fatalf("plan = %+v, want manual", plan)
 	}
@@ -159,7 +157,7 @@ func TestOpenCodeUpgradePlan_V2MajorWithoutPackageID(t *testing.T) {
 		BinPath: "/home/u/.local/bin/opencode-v2",
 	})
 	item := &model.Item{Name: agentOpenCode, CurrentVer: "opencode v2.0.24", PackageID: scanner.OpenCodePackageV1}
-	plan := openCodeUpgradePlan(openCodeBaseCmd(), item)
+	plan := openCodeUpgradePlan(openCodeBaseCmd(), scannedOpenCode(t, item))
 	if plan.Scope != CommandScopeManual {
 		t.Fatalf("version major must select the v2 plan, got %+v", plan)
 	}
@@ -173,7 +171,7 @@ func TestOpenCodeUpgradePlan_V2CanonicalCurl(t *testing.T) {
 		Method:  scanner.OpenCodeMethodCurl,
 		BinPath: "/home/u/.opencode/bin/opencode",
 	})
-	plan := openCodeUpgradePlan(openCodeBaseCmd(), openCodeV2Item("2.0.24"))
+	plan := openCodeUpgradePlan(openCodeBaseCmd(), scannedOpenCode(t, openCodeV2Item("2.0.24")))
 	want := []string{"upgrade", "-m", scanner.OpenCodeMethodCurl}
 	if plan.Name != "opencode" || !slices.Equal(plan.Args, want) {
 		t.Fatalf("plan = %s %v, want opencode %v", plan.Name, plan.Args, want)
@@ -188,7 +186,7 @@ func TestOpenCodeUpgradePlan_V2ForeignSuffixIsNotCurl(t *testing.T) {
 		Method:  scanner.OpenCodeMethodCurl,
 		BinPath: "/srv/other/.opencode/bin/opencode",
 	})
-	plan := openCodeUpgradePlan(openCodeBaseCmd(), openCodeV2Item("2.0.24"))
+	plan := openCodeUpgradePlan(openCodeBaseCmd(), scannedOpenCode(t, openCodeV2Item("2.0.24")))
 	if plan.Scope != CommandScopeManual {
 		t.Fatalf("plan = %+v, want manual", plan)
 	}
@@ -197,14 +195,14 @@ func TestOpenCodeUpgradePlan_V2ForeignSuffixIsNotCurl(t *testing.T) {
 	}
 }
 
-func TestOpenCodeUpgradePlan_V2NpmMethod(t *testing.T) {
+func TestOpenCodeUpgradePlan_V2AlternateNpmPrefix(t *testing.T) {
 	stubOpenCodeInstall(t, scanner.OpenCodeInstallInfo{
 		Method:  scanner.OpenCodeMethodNpm,
 		BinPath: "/home/u/.local/lib/node_modules/@opencode/cli/bin/opencode",
 	})
-	plan := openCodeUpgradePlan(openCodeBaseCmd(), openCodeV2Item("2.0.24"))
-	want := []string{"upgrade", "-m", scanner.OpenCodeMethodNpm}
-	if plan.Name != "opencode" || !slices.Equal(plan.Args, want) {
+	plan := openCodeUpgradePlan(openCodeBaseCmd(), scannedOpenCode(t, openCodeV2Item("2.0.24")))
+	want := []string{"install", "-g", "--prefix", "/home/u/.local", "--allow-scripts=@opencode/cli", "@opencode/cli@latest"}
+	if plan.Name != "npm" || !slices.Equal(plan.Args, want) {
 		t.Fatalf("plan = %s %v, want opencode %v", plan.Name, plan.Args, want)
 	}
 }
@@ -214,11 +212,20 @@ func TestOpenCodeUpgradePlan_V2SystemPrefixUsesChannelPackage(t *testing.T) {
 		Method:       scanner.OpenCodeMethodNpm,
 		BinPath:      "/usr/lib/node_modules/@opencode/cli/bin/opencode",
 		SystemPrefix: true,
-		NpmPrefix:    "/usr",
 	})
-	plan := openCodeUpgradePlan(openCodeBaseCmd(), openCodeV2Item("2.0.24"))
+	plan := openCodeUpgradePlan(openCodeBaseCmd(), scannedOpenCode(t, openCodeV2Item("2.0.24")))
 	want := []string{"install", "-g", "--prefix", "/usr", "--allow-scripts=@opencode/cli", "@opencode/cli@latest"}
 	if plan.Name != npmCommand || !slices.Equal(plan.Args, want) || !plan.Elevated {
 		t.Fatalf("plan = %+v, want elevated npm of @opencode/cli", plan)
+	}
+}
+
+func TestOpenCodeUpgradePlan_ActiveNpmMethod(t *testing.T) {
+	stubOpenCodeInstall(t, scanner.OpenCodeInstallInfo{Method: scanner.OpenCodeMethodNpm, BinPath: "/home/u/.local/lib/node_modules/@opencode/cli/bin/opencode"})
+	it := scannedOpenCode(t, openCodeV2Item("2.0.24"))
+	it.AgentInstall.Method = model.AgentInstallNpmActive
+	plan := openCodeUpgradePlan(openCodeBaseCmd(), it)
+	if plan.Name != "opencode" || !slices.Equal(plan.Args, []string{"upgrade", "-m", "npm"}) {
+		t.Fatalf("active update changed: %+v", plan)
 	}
 }

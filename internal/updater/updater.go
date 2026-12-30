@@ -23,10 +23,11 @@ var attachSubprocessSudo = elevate.AttachSubprocessSudo
 
 // Result holds the outcome of an update operation.
 type Result struct {
-	Item    *model.Item
-	Success bool
-	Output  string
-	Error   string
+	Item           *model.Item
+	Success        bool
+	Output         string
+	Error          string
+	InstallChanged bool
 }
 
 // UpdateCategory updates one category batch (used by CLI for per-step progress).
@@ -199,6 +200,10 @@ func executePreparedAgents(ctx context.Context, items []*model.Item, plans []Com
 		plan := plans[i]
 		if plan.Scope == CommandScopeManual {
 			results[i] = manualAgentResult(item, plan.Manual)
+			continue
+		}
+		if reason := agentDispatchRefusal(ctx, item, plan); reason != "" {
+			results[i] = manualAgentResult(item, reason)
 			continue
 		}
 		result := runAgentPlan(ctx, item, plan, opts)
@@ -638,9 +643,10 @@ func wireCapture(cmd *exec.Cmd, stdout, stderr *bytes.Buffer) {
 func manualAgentResult(item *model.Item, reason string) *Result {
 	item.Status = model.StatusOutdated
 	return &Result{
-		Item:    item,
-		Success: false,
-		Error:   "⊘ " + reason,
-		Output:  fmt.Sprintf("%s: %s", item.Name, reason),
+		Item:           item,
+		Success:        false,
+		Error:          "⊘ " + reason,
+		Output:         fmt.Sprintf("%s: %s", item.Name, reason),
+		InstallChanged: reason == agentInstallChanged || reason == agentPrefixChanged,
 	}
 }

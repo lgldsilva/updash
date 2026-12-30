@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/lgldsilva/updash/internal/model"
@@ -96,9 +97,10 @@ func parseNpmOutdatedLatest(out []byte) (map[string]string, error) {
 		if avail == "" {
 			avail = pkg.Wanted
 		}
-		if avail != "" {
-			latest[name] = avail
+		if !publishedVersion.MatchString(avail) || name == "error" {
+			return nil, errors.New("invalid npm outdated entry")
 		}
+		latest[name] = avail
 	}
 	return latest, nil
 }

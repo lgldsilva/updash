@@ -230,37 +230,6 @@ func packageIDsOrNames(items []*model.Item) ([]string, error) {
 	}
 	return names, nil
 }
-func agentPlans(items []*model.Item) ([]CommandPlan, error) {
-	plans := make([]CommandPlan, 0, len(items))
-	for _, item := range items {
-		// OpenCode resolves its own install method and prompts when it fails;
-		// updash decides the method (or the npm fallback) up front instead.
-		if item.Name == agentOpenCode {
-			plans = append(plans, openCodeUpgradePlan(scanner.AgentUpdateCommand(item.Name), item))
-			continue
-		}
-		// Crush lives in whatever npm prefix owns the PATH binary; updating it
-		// there avoids installing a shadowing second copy into the ambient one.
-		if item.Name == agentCrush {
-			plans = append(plans, crushUpgradePlan())
-			continue
-		}
-		cmd := scanner.AgentUpdateCommand(item.Name)
-		if len(cmd) > 0 {
-			plans = append(plans, CommandPlan{Name: cmd[0], Args: cmd[1:], Scope: CommandScopeExact})
-			continue
-		}
-		reason := item.KeepPolicy
-		if reason == "" {
-			reason = scanner.AgentKeepPolicy(item.Name)
-		}
-		if reason == "" {
-			reason = "manual reinstall / app update"
-		}
-		plans = append(plans, manualPlan(reason))
-	}
-	return plans, nil
-}
 func infraPlans(items []*model.Item) ([]CommandPlan, error) {
 	plans := make([]CommandPlan, 0, len(items))
 	for _, item := range items {

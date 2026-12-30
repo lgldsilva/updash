@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -40,24 +41,16 @@ func claudeHealth(ctx context.Context) (healthy bool, stubIssue bool) {
 	return false, containsStubMarker(string(out))
 }
 
-// npmGlobalRoot returns the global node_modules root (`npm root -g`).
-func npmGlobalRoot(ctx context.Context) (string, error) {
-	nctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	out, err := commandContext(nctx, "npm", "root", "-g").Output()
-	if err != nil {
-		return "", fmt.Errorf("npm root -g failed: %w", err)
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
 // repairClaudeNativeBinary re-runs the @anthropic-ai/claude-code postinstall
 // so the platform-native binary is placed over the wrapper's placeholder
 // stub. Returns ok plus a diagnostic message.
-func repairClaudeNativeBinary(ctx context.Context) (bool, string) {
-	root, err := npmGlobalRoot(ctx)
-	if err != nil {
-		return false, err.Error()
+func repairClaudeNativeBinary(ctx context.Context, item *model.Item) (bool, string) {
+	if item.AgentInstall.Prefix == "" || agentRefusal(item) != "" {
+		return false, "cannot confirm the original npm installation"
+	}
+	root := filepath.Join(item.AgentInstall.Prefix, "lib/node_modules")
+	if runtime.GOOS == "windows" {
+		root = filepath.Join(item.AgentInstall.Prefix, "node_modules")
 	}
 	install := filepath.Join(root, claudeInstallScript)
 	if _, err := os.Stat(install); err != nil {
@@ -99,7 +92,7 @@ func ensureClaudeNativeBinary(ctx context.Context, item *model.Item, res *Result
 		return res
 	}
 
-	if ok, detail := repairClaudeNativeBinary(ctx); !ok {
+	if ok, detail := repairClaudeNativeBinary(ctx, item); !ok {
 		res.Success = false
 		res.Error = "claude native binary missing and repair failed: " + detail
 		item.Status = model.StatusError
@@ -111,11 +104,14 @@ func ensureClaudeNativeBinary(ctx context.Context, item *model.Item, res *Result
 	// was already broken before this run; retry it now that the binary is
 	// back so the actual upgrade still happens.
 	if !res.Success {
+		if reason := agentDispatchRefusal(ctx, item, CommandPlan{Name: updateCmd[0]}); reason != "" {
+			return manualAgentResult(item, reason)
+		}
 		res = runCmd(ctx, item, opts, updateCmd[0], updateCmd[1:]...)
 		if _, stillStub := claudeHealth(ctx); stillStub {
 			// The retry re-broke it (npm skipped the postinstall again):
 			// heal once more.
-			if ok, detail := repairClaudeNativeBinary(ctx); !ok {
+			if ok, detail := repairClaudeNativeBinary(ctx, item); !ok {
 				res.Success = false
 				res.Error = "claude native binary repair after retry failed: " + detail
 				item.Status = model.StatusError

@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,7 +32,7 @@ type OpenCodeInstallInfo struct {
 	Method       string
 	BinPath      string
 	SystemPrefix bool
-	NpmPrefix    string
+	WriteError   error
 	// SystemPackage is the distro package that owns the binary ("" when none).
 	// A binary owned by pacman/apt/rpm must be updated by that package manager;
 	// writing over it with npm would corrupt the package database.
@@ -45,7 +46,7 @@ const systemPackageProbeTimeout = 10 * time.Second
 var (
 	openCodeLookPath     = exec.LookPath
 	openCodeEvalSymlinks = filepath.EvalSymlinks
-	openCodeDirWritable  = dirWritable
+	openCodeWriteProbe   = probeDirWrite
 	openCodePackageOwner = systemPackageOwner
 )
 
@@ -60,13 +61,14 @@ func OpenCodeInstall() OpenCodeInstallInfo {
 		path = resolved
 	}
 	info := OpenCodeInstallInfo{
-		Method:    ClassifyOpenCodePath(path),
-		BinPath:   path,
-		NpmPrefix: NpmPrefixForPath(path),
+		Method:  ClassifyOpenCodePath(path),
+		BinPath: path,
 	}
-	info.SystemPrefix = !openCodeDirWritable(filepath.Dir(path))
-	if info.SystemPrefix {
+	if err := openCodeWriteProbe(filepath.Dir(path)); errors.Is(err, os.ErrPermission) {
+		info.SystemPrefix = true
 		info.SystemPackage = openCodePackageOwner(path)
+	} else {
+		info.WriteError = err
 	}
 	return info
 }
@@ -93,50 +95,21 @@ func ClassifyOpenCodePath(path string) string {
 	}
 }
 
-// NpmPrefixForPath derives the npm --prefix that owns a path inside a global
-// node_modules tree ("" when the path is not npm-managed). Deriving it from the
-// binary keeps an elevated `npm install -g` writing where the current copy
-// already lives, instead of wherever root's own npm config happens to point.
-//
-// Unix layout: <prefix>/lib/node_modules/<pkg>/…
-// Windows layout: <prefix>/node_modules/<pkg>/…
-func NpmPrefixForPath(path string) string {
-	parts := strings.Split(filepath.ToSlash(path), "/")
-	idx := -1
-	for i, part := range parts {
-		if strings.EqualFold(part, "node_modules") {
-			idx = i
-			break
-		}
-	}
-	if idx <= 0 {
-		return ""
-	}
-	if idx >= 2 && strings.EqualFold(parts[idx-1], "lib") {
-		idx--
-	}
-	prefix := strings.Join(parts[:idx], "/")
-	if prefix == "" {
-		return "/"
-	}
-	return filepath.FromSlash(prefix)
-}
-
-// dirWritable reports whether the current user can create files in dir.
+// probeDirWrite returns the filesystem error when a directory cannot be written.
 // It probes with a temp file (removed immediately) instead of guessing from
 // uid/permission bits, which get root, ACLs and group ownership wrong.
-func dirWritable(dir string) bool {
+func probeDirWrite(dir string) error {
 	if dir == "" {
-		return false
+		return os.ErrInvalid
 	}
 	f, err := os.CreateTemp(dir, ".updash-write-probe-*")
 	if err != nil {
-		return false
+		return err
 	}
 	name := f.Name()
 	_ = f.Close()
 	_ = os.Remove(name)
-	return true
+	return nil
 }
 
 // systemPackageQueries maps a distro package manager to the query that names

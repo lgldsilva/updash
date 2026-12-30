@@ -6,6 +6,7 @@ import (
 
 	"github.com/lgldsilva/updash/internal/model"
 	"github.com/lgldsilva/updash/internal/scanner"
+	"github.com/lgldsilva/updash/internal/updater"
 )
 
 func TestCollectOutdatedItems_IncludesAgyOnUpdateAll(t *testing.T) {
@@ -62,5 +63,27 @@ func TestRenderItem_AgyInfoShowsUpdateNote(t *testing.T) {
 	detail := strings.Join(s.detailContentLines(), "\n")
 	if !strings.Contains(detail, "agy update") {
 		t.Fatalf("detail = %s", detail)
+	}
+}
+
+func TestAgentProblemDoesNotBlockSiblings(t *testing.T) {
+	s := NewWithVersion("", "")
+	bad := &model.Item{Name: "Codex", Category: model.CatAgent, Status: model.StatusUnverified, CurrentVer: "1.2.0", Error: "unconfirmed owner"}
+	good := &model.Item{Name: "Agy", Category: model.CatAgent, Status: model.StatusInfo, CurrentVer: "1.0.0"}
+	sum := &model.SourceSummary{Category: model.CatAgent, Label: "Agents", Unverified: 1, Items: []*model.Item{bad, good}}
+	s.Summaries = []*model.SourceSummary{sum}
+	if got := s.collectOutdatedItems(false); len(got) != 1 || got[0] != good || s.itemsHaveInconclusiveSource(s.Summaries, got) {
+		t.Errorf("Agy blocked: %v", namesOf(got))
+	}
+	if line, ok := scanProblemLine(sum, bad); !ok || !strings.Contains(line, bad.Error) {
+		t.Errorf("missing reason: %s", line)
+	}
+}
+
+func TestAgyDoesNotClaimVersionUpdated(t *testing.T) {
+	s := NewWithVersion("", "")
+	s.LogUpdateResults([]*updater.Result{{Success: true, Item: &model.Item{Name: "Agy", Category: model.CatAgent}}})
+	if len(s.Logs) != 1 || !strings.Contains(s.Logs[0].Message, "freshness not verified") {
+		t.Fatalf("blind update reported as verified: %+v", s.Logs)
 	}
 }

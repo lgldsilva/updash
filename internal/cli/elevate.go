@@ -20,18 +20,14 @@ func primeElevationSession(
 	items []*model.Item,
 	cfg Config,
 	sess **elevate.Session,
-	neededOverride ...bool,
 ) context.Context {
-	needed := false
-	if len(neededOverride) > 0 {
-		needed = neededOverride[0]
-	} else {
-		needed = plannedItemsNeedElevation(items)
-	}
-	if !needed {
+	if !plannedItemsNeedElevation(items) {
 		return ctx
 	}
+	return primeElevationSessionWithNeed(ctx, plat.OS == "darwin" && nativeMacAvail(), cfg, sess)
+}
 
+func primeElevationSessionWithNeed(ctx context.Context, deferNative bool, cfg Config, sess **elevate.Session) context.Context {
 	if canElevateNP(ctx) {
 		if *sess == nil || !(*sess).Ready() {
 			s := elevate.NewSession()
@@ -51,7 +47,7 @@ func primeElevationSession(
 	}
 
 	// On macOS, brew/MAS use the system authorization sheet (see runNativeElevatedItems).
-	if plat.OS == "darwin" && nativeMacAvail() {
+	if deferNative {
 		return ctx
 	}
 
@@ -83,22 +79,13 @@ func plannedItemsNeedElevation(items []*model.Item) bool {
 	return false
 }
 
-func primeElevationSessionForBatches(ctx context.Context, plat model.PlatformInfo, batches map[model.Category]*updater.PreparedUpdateBatch, cfg Config, sess **elevate.Session) context.Context {
+func primeElevationSessionForBatches(ctx context.Context, deferNative bool, batches map[model.Category]*updater.PreparedUpdateBatch, cfg Config, sess **elevate.Session) context.Context {
 	for _, batch := range batches {
 		if updater.PlansRequireElevation(batch.Plans()) {
-			return primeElevationSessionWithNeed(ctx, plat, true, cfg, sess)
+			return primeElevationSessionWithNeed(ctx, deferNative, cfg, sess)
 		}
 	}
 	return ctx
-}
-
-func primeElevationSessionWithNeed(ctx context.Context, plat model.PlatformInfo, needed bool, cfg Config, sess **elevate.Session) context.Context {
-	if !needed {
-		return ctx
-	}
-	// Delegate to the existing session path with a synthetic elevated item is
-	// avoided; its remaining behavior is intentionally shared below.
-	return primeElevationSession(ctx, plat, nil, cfg, sess, true)
 }
 
 func itemsNeedPasswordElevation(items []*model.Item, plat model.PlatformInfo) bool {

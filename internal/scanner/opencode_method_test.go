@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -33,50 +34,31 @@ func TestClassifyOpenCodePath(t *testing.T) {
 	}
 }
 
-func TestNpmPrefixForPath(t *testing.T) {
-	cases := []struct {
-		path string
-		want string
-	}{
-		{"/usr/lib/node_modules/opencode-ai/bin/opencode", "/usr"},
-		{"/home/u/.local/lib/node_modules/opencode-ai/bin/opencode", "/home/u/.local"},
-		{"C:/Users/u/AppData/Roaming/npm/node_modules/opencode-ai/bin/opencode", "C:/Users/u/AppData/Roaming/npm"},
-		{"/home/u/.opencode/bin/opencode", ""},
-		{"node_modules/opencode-ai/bin/opencode", ""},
-	}
-	for _, tc := range cases {
-		want := filepath.FromSlash(tc.want)
-		if got := NpmPrefixForPath(tc.path); got != want {
-			t.Errorf("NpmPrefixForPath(%q) = %q, want %q", tc.path, got, want)
-		}
-	}
-}
-
 // A path under a global node_modules whose directory is not writable is the
 // Manjaro case: `opencode upgrade` cannot succeed there.
 func TestOpenCodeInstall_SystemPrefix(t *testing.T) {
 	stubOpenCodeLookup(t, "/usr/lib/node_modules/opencode-ai/bin/opencode", nil)
-	prev := openCodeDirWritable
-	openCodeDirWritable = func(string) bool { return false }
-	t.Cleanup(func() { openCodeDirWritable = prev })
+	prev := openCodeWriteProbe
+	openCodeWriteProbe = func(string) error { return os.ErrPermission }
+	t.Cleanup(func() { openCodeWriteProbe = prev })
 
 	got := OpenCodeInstall()
 	if got.Method != OpenCodeMethodNpm || !got.SystemPrefix {
 		t.Fatalf("got %+v, want npm install under a system prefix", got)
 	}
-	if got.NpmPrefix != filepath.FromSlash("/usr") {
-		t.Fatalf("NpmPrefix = %q, want /usr", got.NpmPrefix)
+	if got.BinPath != "/usr/lib/node_modules/opencode-ai/bin/opencode" {
+		t.Fatalf("resolved path %q", got.BinPath)
 	}
 }
 
 func TestOpenCodeInstall_UserOwnedCurl(t *testing.T) {
 	stubOpenCodeLookup(t, "/home/u/.opencode/bin/opencode", nil)
-	prev := openCodeDirWritable
-	openCodeDirWritable = func(string) bool { return true }
-	t.Cleanup(func() { openCodeDirWritable = prev })
+	prev := openCodeWriteProbe
+	openCodeWriteProbe = func(string) error { return nil }
+	t.Cleanup(func() { openCodeWriteProbe = prev })
 
 	got := OpenCodeInstall()
-	if got.Method != OpenCodeMethodCurl || got.SystemPrefix || got.NpmPrefix != "" {
+	if got.Method != OpenCodeMethodCurl || got.SystemPrefix {
 		t.Fatalf("got %+v, want a writable curl install", got)
 	}
 }
@@ -94,12 +76,12 @@ func TestOpenCodeInstall_NotOnPath(t *testing.T) {
 // an npm install even when the link itself lives in ~/.opencode/bin.
 func TestOpenCodeInstall_FollowsSymlink(t *testing.T) {
 	stubOpenCodeLookup(t, "/home/u/.opencode/bin/opencode", nil)
-	prevEval, prevWritable := openCodeEvalSymlinks, openCodeDirWritable
+	prevEval, prevWritable := openCodeEvalSymlinks, openCodeWriteProbe
 	openCodeEvalSymlinks = func(string) (string, error) {
 		return "/home/u/.local/lib/node_modules/opencode-ai/bin/opencode", nil
 	}
-	openCodeDirWritable = func(string) bool { return true }
-	t.Cleanup(func() { openCodeEvalSymlinks, openCodeDirWritable = prevEval, prevWritable })
+	openCodeWriteProbe = func(string) error { return nil }
+	t.Cleanup(func() { openCodeEvalSymlinks, openCodeWriteProbe = prevEval, prevWritable })
 
 	if got := OpenCodeInstall(); got.Method != OpenCodeMethodNpm {
 		t.Fatalf("got %+v, want npm", got)
@@ -107,17 +89,17 @@ func TestOpenCodeInstall_FollowsSymlink(t *testing.T) {
 }
 
 func TestDirWritable(t *testing.T) {
-	if !dirWritable(t.TempDir()) {
+	if probeDirWrite(t.TempDir()) != nil {
 		t.Fatal("a temp dir must be writable")
 	}
-	if dirWritable("") {
+	if probeDirWrite("") == nil {
 		t.Fatal("empty dir must not be writable")
 	}
-	if dirWritable(filepath.Join(t.TempDir(), "missing")) {
+	if probeDirWrite(filepath.Join(t.TempDir(), "missing")) == nil {
 		t.Fatal("missing dir must not be writable")
 	}
 	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
-		if dirWritable("/proc/self") {
+		if probeDirWrite("/proc/self") == nil {
 			t.Fatal("a read-only system dir must not be writable")
 		}
 	}
@@ -133,20 +115,14 @@ func stubOpenCodeLookup(t *testing.T, path string, err error) {
 	t.Cleanup(func() { openCodeLookPath, openCodeEvalSymlinks = prevLook, prevEval })
 }
 
-func TestNpmPrefixForPath_RootLevel(t *testing.T) {
-	if got := NpmPrefixForPath("/node_modules/opencode-ai/bin/opencode"); got != string(filepath.Separator) {
-		t.Fatalf("got %q, want the filesystem root", got)
-	}
-}
-
 // A binary owned by the distro package manager must be reported as such: it is
 // updated by that package manager, never by npm writing over its files.
 func TestOpenCodeInstall_SystemPackageOwned(t *testing.T) {
 	stubOpenCodeLookup(t, "/usr/lib/node_modules/opencode-ai/bin/opencode", nil)
-	prevWritable, prevOwner := openCodeDirWritable, openCodePackageOwner
-	openCodeDirWritable = func(string) bool { return false }
+	prevWritable, prevOwner := openCodeWriteProbe, openCodePackageOwner
+	openCodeWriteProbe = func(string) error { return os.ErrPermission }
 	openCodePackageOwner = func(string) string { return "opencode-bin 1.2.3" }
-	t.Cleanup(func() { openCodeDirWritable, openCodePackageOwner = prevWritable, prevOwner })
+	t.Cleanup(func() { openCodeWriteProbe, openCodePackageOwner = prevWritable, prevOwner })
 
 	if got := OpenCodeInstall(); got.SystemPackage != "opencode-bin 1.2.3" {
 		t.Fatalf("got %+v, want the owning package recorded", got)
@@ -156,13 +132,13 @@ func TestOpenCodeInstall_SystemPackageOwned(t *testing.T) {
 // A writable install is never probed for package ownership.
 func TestOpenCodeInstall_NoOwnershipProbeWhenWritable(t *testing.T) {
 	stubOpenCodeLookup(t, "/home/u/.opencode/bin/opencode", nil)
-	prevWritable, prevOwner := openCodeDirWritable, openCodePackageOwner
-	openCodeDirWritable = func(string) bool { return true }
+	prevWritable, prevOwner := openCodeWriteProbe, openCodePackageOwner
+	openCodeWriteProbe = func(string) error { return nil }
 	openCodePackageOwner = func(string) string {
 		t.Fatal("ownership must not be probed for a writable install")
 		return ""
 	}
-	t.Cleanup(func() { openCodeDirWritable, openCodePackageOwner = prevWritable, prevOwner })
+	t.Cleanup(func() { openCodeWriteProbe, openCodePackageOwner = prevWritable, prevOwner })
 	_ = OpenCodeInstall()
 }
 
@@ -202,5 +178,17 @@ func TestSystemPackageOwner(t *testing.T) {
 	}
 	if got := systemPackageOwner("/usr/bin/opencode"); got != "" {
 		t.Fatalf("got %q, want empty for an unowned file", got)
+	}
+}
+
+func TestOpenCodeInstallWriteProbeNotPermission(t *testing.T) {
+	stubOpenCodeLookup(t, filepath.Join(t.TempDir(), "gone", "opencode"), nil)
+	old := openCodeWriteProbe
+	t.Cleanup(func() { openCodeWriteProbe = old })
+	for _, cause := range []error{syscall.ENOSPC, syscall.EDQUOT, syscall.EROFS} {
+		openCodeWriteProbe = func(dir string) error { return &os.PathError{Op: "open", Path: dir, Err: cause} }
+		if got := OpenCodeInstall(); got.SystemPrefix || !errors.Is(got.WriteError, cause) {
+			t.Errorf("%v is not a permission failure: %+v", cause, got)
+		}
 	}
 }

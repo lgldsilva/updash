@@ -250,7 +250,7 @@ func TestOpenCodeShadow_WinningStatusesUntouchedUnprobed(t *testing.T) {
 		status model.Status
 		want   model.Status
 	}{
-		{model.StatusOutdated, model.StatusOutdated},
+
 		{model.StatusError, model.StatusError},
 		{model.StatusUnverified, model.StatusUnverified},
 	} {
@@ -422,7 +422,7 @@ func TestAgentScan_shadowPostPassSurvivesRegistryOK(t *testing.T) {
 	entryVersion, canonicalVersion := "opencode 1.19.6", "opencode 2.4.2"
 	setMock(binOpenCode, []string{flagVersion}, entryVersion+"\n", nil)
 	setMock(binNpm, []string{"ls", flagGlobal, flagJSON, "--depth=0"}, "", errors.New("npm ls failed"))
-	setMock(binNpm, []string{"view", OpenCodePackageV1, "version"}, entryVersion+"\n", nil)
+	setMock(binNpm, []string{"view", OpenCodePackageV1, "version"}, parseAgentVersion(entryVersion)+"\n", nil)
 
 	_, canonical := shadowLayout(t, entryVersion, canonicalVersion)
 	home := filepath.Dir(filepath.Dir(filepath.Dir(canonical)))
@@ -494,5 +494,15 @@ func TestOpenCodeShadow_HardLinkIsSameInstall(t *testing.T) {
 	}
 	if got := execCalls(); len(got) != 0 {
 		t.Fatalf("no probe expected, got %v", got)
+	}
+}
+
+func TestOutdatedOpenCodeShadow(t *testing.T) {
+	entry, canonical := shadowLayout(t, "1.19.6", "2.4.2")
+	shadowSeams(t, entry, filepath.Dir(filepath.Dir(filepath.Dir(canonical))), "2.4.2")
+	it := shadowItem(model.StatusOutdated, "1.19.6")
+	applyOpenCodeShadow(t.Context(), []*model.Item{it})
+	if it.Status != model.StatusUnverified || !strings.Contains(it.Error, "shadowed:") {
+		t.Fatalf("unsafe update target: %+v", it)
 	}
 }

@@ -111,7 +111,7 @@ func TestRunUpdate_AgyZeroExitIsSuccess(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit %d\n%s", code, out)
 			}
-			if strings.Contains(out, "✘") || !strings.Contains(out, "Verified — nothing outdated remains") {
+			if strings.Contains(out, "✘") || strings.Contains(out, "✓ Verified") || !strings.Contains(out, "freshness not verified") {
 				t.Fatalf("success reported as a problem:\n%s", out)
 			}
 			assertAgyUpdateRan(t, dir)
@@ -232,7 +232,7 @@ func TestPrintVerifyReport_AgySuccessIsNotInconclusive(t *testing.T) {
 	if stats.failed != 0 || stats.remaining != 0 {
 		t.Fatalf("stats=%+v", stats)
 	}
-	if !strings.Contains(out, "nothing outdated remains") {
+	if strings.Contains(out, "✓ Verified") || !strings.Contains(out, "freshness not verified") {
 		t.Fatalf("report=\n%s", out)
 	}
 }
@@ -258,7 +258,10 @@ func installAgyScan(t *testing.T) {
 	t.Helper()
 	fakeScan(nil, nil)
 	scopedFake(func(context.Context, model.PlatformInfo, bool) []*model.SourceSummary {
-		return []*model.SourceSummary{agyInfoSummary()}
+		summary := agyInfoSummary()
+		it := summary.Items[0]
+		it.AgentInstall = scanner.AgentInstallOf(it)
+		return []*model.SourceSummary{summary}
 	})
 }
 

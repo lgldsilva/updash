@@ -161,6 +161,7 @@ func TestAgentModesReclassifyCaskCollision(t *testing.T) {
 			item := &model.Item{
 				Name: "Codex", Category: model.CatAgent, PackageID: "@openai/codex", Status: model.StatusOutdated,
 			}
+			scannedAgent(t, item, "/home/u/.npm")
 			got := executePreparedAgents(context.Background(), []*model.Item{item}, []CommandPlan{plan}, mode.opts)
 			if len(got) != 1 {
 				t.Fatalf("results = %d", len(got))

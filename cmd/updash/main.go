@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"github.com/lgldsilva/updash/internal/cleaner"
 	"github.com/lgldsilva/updash/internal/cli"
 	"github.com/lgldsilva/updash/internal/config"
+	"github.com/lgldsilva/updash/internal/scanner"
 	"github.com/lgldsilva/updash/internal/tui"
 	"github.com/lgldsilva/updash/internal/upgrade"
 )
@@ -180,6 +182,7 @@ func parseArgs(args []string) (mode string, cfg cli.Config, err error) {
 	mode = "tui"
 	seen := make(map[string]bool)
 	onlyGiven := false
+	itemGiven := false
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -191,15 +194,21 @@ func parseArgs(args []string) (mode string, cfg cli.Config, err error) {
 			set(&cfg)
 			continue
 		}
-		if arg != "--only" {
+		which, err := valueFlag(&cfg, args, i)
+		if err != nil {
+			return "", cfg, err
+		}
+		if which == "" {
 			return "", cfg, fmt.Errorf("unknown argument: %s (try --help)", arg)
 		}
-		if i+1 >= len(args) {
-			return "", cfg, fmt.Errorf("--only requires a category name")
-		}
 		i++
-		cfg.Only = args[i]
-		onlyGiven = true
+		onlyGiven = onlyGiven || which == "only"
+		if which == "item" {
+			if itemGiven {
+				return "", cfg, errors.New("--item can only be given once")
+			}
+			itemGiven = true
+		}
 	}
 	// --update --clean (either order) is --all: update everything, then clean.
 	// A later exclusive mode (--check, --help, …) still wins.
@@ -209,10 +218,53 @@ func parseArgs(args []string) (mode string, cfg cli.Config, err error) {
 	if err := validateOnly(mode, cfg.Only, onlyGiven); err != nil {
 		return "", cfg, err
 	}
+	if err := validateItem(seen, cfg.Item, itemGiven, onlyGiven); err != nil {
+		return "", cfg, err
+	}
 	if err := cli.ValidateJSONMode(mode, cfg.JSON); err != nil {
 		return "", cfg, err
 	}
 	return mode, cfg, nil
+}
+
+// validateItem rejects an --item that is blank, or that is given to anything
+// but a plain --update: --item narrows one update to one agent, so it cannot
+// be combined with --only (another narrowing), with --all/--clean (a wider
+// run) or with a mode that updates nothing.
+func validateItem(seen map[string]bool, item string, given, onlyGiven bool) error {
+	if !given {
+		return nil
+	}
+	if strings.TrimSpace(item) == "" || strings.HasPrefix(strings.TrimSpace(item), "-") {
+		return fmt.Errorf("--item requires a non-empty agent name")
+	}
+	if !seen["update"] || len(seen) != 1 {
+		return fmt.Errorf("--item requires --update alone (not --check, --clean, --all or the TUI)")
+	}
+	if onlyGiven {
+		return fmt.Errorf("--item cannot be combined with --only")
+	}
+	return nil
+}
+
+// valueFlag matches args[i] as an option that takes args[i+1] as its value
+// and stores it in cfg. It reports which option matched ("" = none of them).
+func valueFlag(cfg *cli.Config, args []string, i int) (string, error) {
+	switch args[i] {
+	case "--only":
+		if i+1 >= len(args) {
+			return "", errors.New("--only requires a category name")
+		}
+		cfg.Only = args[i+1]
+		return "only", nil
+	case "--item":
+		if i+1 >= len(args) {
+			return "", errors.New("--item requires an agent name (e.g. --item codex)")
+		}
+		cfg.Item = args[i+1]
+		return "item", nil
+	}
+	return "", nil
 }
 
 // validateOnly rejects an --only that is blank, or that is given to a mode
@@ -542,12 +594,18 @@ func (m *bubbleModel) View() string {
 }
 
 func printHelp() {
-	fmt.Print(`updash — System Update Dashboard  (macOS / Linux / Windows)
+	text := strings.NewReplacer(
+		"{{AGENT_NAMES}}", strings.Join(scanner.AgentCatalogNames(), ", "),
+		"{{MANUAL_AGENTS}}", strings.Join(scanner.ManualAgentNames(), ", "),
+	).Replace(`updash — System Update Dashboard  (macOS / Linux / Windows)
 
 Usage:
   updash                      Interactive TUI dashboard
   updash --check, -c          Scan and show outdated packages
   updash --update             Update outdated packages (CLI, live output)
+  updash --update --item <agent>
+                              Update one AI agent by exact catalog name (codex,
+                              claude code, opencode, …); case-insensitive
   updash --clean              Run cleanup operations (CLI)
   updash --update --clean     Update everything, then clean (same as --all)
   updash --all, -a            Update then clean (--update --clean is the same)
@@ -566,6 +624,12 @@ aborting blindly; use --check --json problems[] to inspect culprits.
 Options (CLI modes):
   --only <category>           Limit to one source (brew, mas, npm, docker, …);
                               needs --check, --update, --clean or --all
+  --item <agent>              With --update only: update exactly one AI agent
+                              (exact catalog name, case-insensitive, --dry-run OK).
+                              Scans, updates and verifies that agent alone; refuses
+                              (exit 2, nothing executed) an unknown name, a missing
+                              agent, an unreadable version or an installation it
+                              cannot identify positively. Not with --only/--clean/--all
   --dry-run                   Show what would run without executing
   --quiet, -q                 Hide command output (errors still shown)
   --verbose                   Force live command output (default on TTY)
@@ -583,6 +647,11 @@ Hold packages: UPDASH_HOLD='apt:nvidia-*,docker-ce' keeps matching packages out 
 update ([category:]glob, comma-separated); they stay listed as held. Packages held with
 apt-mark hold or snap refresh --hold are respected without configuration.
 Update checks: UPDASH_AUR_RPC, UPDASH_AUR_UPSTREAM, UPDASH_GITHUB_BASE (AUR freshness probes).
+Accepted --item names (exact, case-insensitive): {{AGENT_NAMES}}.
+UPDASH_HOLD applies: a held agent is reported and left alone. Manual agents
+({{MANUAL_AGENTS}}) print their manual step and run nothing (exit 0). An
+installation that is not npm-managed is refused with the path (exit 2) when
+its only update channel is npm.
 UPDASH_SHADOW_AUDIT=1 adds an opt-in audit of unmanaged PATH entries shadowing
 pacman-owned binaries (informational rows only; nothing is executed).
 
@@ -595,6 +664,8 @@ Examples:
   updash --check --json       Cron / monitoring friendly JSON
   updash --all                Scan + update + clean (macOS password dialog when needed)
   updash --update --only brew
+  updash --update --item codex --dry-run
+  updash --update --item opencode
   updash --clean --dry-run
   updash --clean --only brew
   updash --clean --only docker
@@ -608,6 +679,7 @@ Package managers by platform:
            SDKMAN, Docker, AI agents, OpenCode plugins
   Windows: winget, choco, scoop, npm, pipx, Go, Rust, Docker, AI agents
 `)
+	fmt.Print(text)
 }
 
 const (

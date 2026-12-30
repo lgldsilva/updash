@@ -22,6 +22,7 @@ type Config struct {
 	Verbose         bool
 	DryRun          bool
 	Only            string // category filter, e.g. "brew", "mas"
+	Item            string // --update --item <agent>: one catalog agent by exact name (case-insensitive)
 	Clean           bool   // include cleanup in RunAll
 	SkipPassword    bool   // skip batches that need sudo instead of macOS dialog
 	Strict          bool   // exit non-zero if any item remains outdated
@@ -128,6 +129,9 @@ func printSkippedSources(action string, groups ...[]*model.SourceSummary) int {
 	fmt.Printf("\n⚠ %s: %d problem(s) skipped — errors or unverified:\n", action, len(problems))
 	for _, p := range problems {
 		detail := p.Current
+		if p.Error != "" {
+			detail += " — " + p.Error
+		}
 		if detail == "" {
 			detail = p.Status
 		}
@@ -170,6 +174,9 @@ const (
 
 // RunCheck scans and prints results.
 func RunCheck(ctx context.Context, cfg Config) error {
+	if err := rejectItem(cfg); err != nil {
+		return err
+	}
 	if err := validateHold(); err != nil {
 		return err
 	}
@@ -216,12 +223,19 @@ func RunCheck(ctx context.Context, cfg Config) error {
 	return nil
 }
 
-// RunUpdate updates outdated packages.
+// RunUpdate updates outdated packages. With Item set it is
+// `--update --item <agent>` (see runItemUpdate).
 func RunUpdate(ctx context.Context, cfg Config) (int, int, error) {
 	if err := validateHold(); err != nil {
 		return 0, 0, err
 	}
 	plat := detectPlatform()
+	if cfg.Item != "" {
+		if cfg.Only != "" || cfg.Clean || cfg.JSON {
+			return 0, 0, &ExitError{Code: 2, Err: fmt.Errorf("--item requires --update alone")}
+		}
+		return runItemUpdate(ctx, cfg, plat)
+	}
 	sel, err := resolvePhase(plat, scanner.ScopeUpdate, cfg.Only)
 	if err != nil {
 		return 0, 0, err
@@ -297,9 +311,28 @@ func emptyUpdateOutcome(updates []*model.SourceSummary, skipped int) (int, int, 
 func verifyUpdateResults(ctx context.Context, pass updatePass, results []*updater.Result, ok, fail, skipped, skippedCount int) (int, int, error) {
 	fmt.Println("\n🔍 Verifying...")
 	updates2, _, _ := scanPhase(ctx, pass.plat, pass.sel)
+	if pass.item != "" {
+		updates2 = restrictToAgentItem(updates2, pass.item)
+		pass.cfg.Strict = true
+	}
+	problems := agentVerificationProblems(updates2, results)
+	if pass.item != "" && len(problems) > 0 {
+		printVerifyHeader(ok, fail, skipped, 0)
+		reason := problems[0]
+		if fail > 0 {
+			reason = fmt.Sprintf("%d update(s) failed; %s", fail, reason)
+		}
+		return ok, fail, &ExitError{Code: 2, Failed: fail > 0, Err: errors.New(reason)}
+	}
 	conclusive2, skipped2 := partitionConclusive(updates2)
 	skippedCount += printSkippedSources("verify", skipped2)
-	stats := PrintVerifyReport(conclusive2, results, ok, fail, skipped)
+	if len(problems) > 0 && len(skipped2) == 0 {
+		skippedCount += len(problems)
+	}
+	stats := printVerifyReport(conclusive2, results, verifyStats{updated: ok, failed: fail, skipped: skipped}, skippedCount > 0)
+	if pass.item != "" && fail > stats.failed {
+		stats.failed = fail
+	}
 	return ok, stats.failed, updateOutcomeErr(pass.cfg, stats, skippedCount)
 }
 
@@ -348,20 +381,24 @@ func prepareBatches(ctx context.Context, items, held []*model.Item) (map[model.C
 func printPreparedDryRun(batches map[model.Category]*updater.PreparedUpdateBatch) {
 	fmt.Println("dry-run: planned update commands:")
 	for _, cat := range sortedPreparedCategories(batches) {
-		prepared := batches[cat]
-		plans := prepared.Plans()
-		for _, plan := range plans {
-			prefix := ""
-			if plan.Elevated {
-				prefix = "sudo "
-			}
-			if plan.Manual != "" {
-				fmt.Printf("  • %s: manual — %s\n", cat, plan.Manual)
-				continue
-			}
-			fmt.Printf("  • [%s] %s%s %s\n", plan.Scope, prefix, plan.Name, strings.Join(plan.Args, " "))
+		for _, plan := range batches[cat].Plans() {
+			printPlanLine(cat, plan)
 		}
 	}
+}
+
+// printPlanLine renders one planned command: sudo when elevated, the manual
+// reason instead of a command when nothing can run.
+func printPlanLine(cat model.Category, plan updater.CommandPlan) {
+	if plan.Manual != "" {
+		fmt.Printf("  • %s: manual — %s\n", cat, plan.Manual)
+		return
+	}
+	prefix := ""
+	if plan.Elevated {
+		prefix = "sudo "
+	}
+	fmt.Printf("  • [%s] %s%s %s\n", plan.Scope, prefix, plan.Name, strings.Join(plan.Args, " "))
 }
 
 func sortedPreparedCategories(batches map[model.Category]*updater.PreparedUpdateBatch) []model.Category {
@@ -375,6 +412,9 @@ func sortedPreparedCategories(batches map[model.Category]*updater.PreparedUpdate
 
 // RunClean runs cleanup operations.
 func RunClean(ctx context.Context, cfg Config) (int, int, error) {
+	if err := rejectItem(cfg); err != nil {
+		return 0, 0, err
+	}
 	plat := detectPlatform()
 	sel, err := resolvePhase(plat, scanner.ScopeClean, cfg.Only)
 	if err != nil {
@@ -473,6 +513,9 @@ func openInfoItem(item *model.Item) bool {
 // RunAll updates then cleans. Each phase scans only its own sources, and
 // --only is validated once for both phases.
 func RunAll(ctx context.Context, cfg Config) error {
+	if err := rejectItem(cfg); err != nil {
+		return err
+	}
 	if err := validateHold(); err != nil {
 		return err
 	}
@@ -628,7 +671,12 @@ func runUpdateBatches(
 ) (ok, fail, skipped int, allResults []*updater.Result) {
 	nativeItems, normalItems := partitionNativeElevated(plat, items, cfg)
 	var elevSession *elevate.Session
-	ctx = primeElevationSessionForBatches(ctx, plat, prepared, cfg, &elevSession)
+	deferNative := plat.OS == "darwin" && nativeMacAvail()
+	// Agents share the native group's prompt, but may be the only elevated plans.
+	if agents := prepared[model.CatAgent]; agents != nil && updater.PlansRequireElevation(agents.Plans()) {
+		deferNative = len(nativeItems) > 0
+	}
+	ctx = primeElevationSessionForBatches(ctx, deferNative, prepared, cfg, &elevSession)
 
 	env := updateBatchEnv{
 		plat:        plat,
@@ -738,12 +786,15 @@ type categoryElevation struct {
 
 // categoryResultsAfterElevation runs the batch, or skips it when elevation was
 // declined. npm is one plan per prefix: a declined password skips only the
-// elevated groups and still updates user-owned prefixes. Other categories stay
+// elevated groups and still updates user-owned prefixes. Agents skip only elevated plans. Other categories stay
 // whole-batch skips. The npm path uses batchCtx so it does not inherit a
 // cancelled elevation context.
 func categoryResultsAfterElevation(batchCtx, elevCtx context.Context, cat model.Category, in categoryElevation) []*updater.Result {
 	if !in.batchSkipped {
 		return executePreparedBatch(elevCtx, in.prepared, in.opts)
+	}
+	if cat == model.CatAgent {
+		return executePreparedBatch(batchCtx, in.prepared.SkipElevatedAgents(in.skipReason), in.opts)
 	}
 	if cat == model.CatNpm && updater.PlansHaveUnelevatedWork(in.prepared.Plans()) {
 		return executeNpmSkippingElevated(batchCtx, in.prepared, in.opts, in.skipReason)

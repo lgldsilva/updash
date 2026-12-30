@@ -15,6 +15,9 @@ type updatePass struct {
 	plat model.PlatformInfo
 	sel  scanner.Selection
 	cfg  Config
+	// item is the catalog name --item targets ("" = every conclusive row).
+	// The post-update verification looks at that row only.
+	item string
 }
 
 // resolvePhase resolves --only for one command scope. An unset --only (empty)

@@ -26,7 +26,12 @@ func stubOpenCodeInstall(t *testing.T, info scanner.OpenCodeInstallInfo) {
 // openCodeBinaryOK sees a runnable launcher (lookPath is stubbed to return it).
 func tempExecutable(t *testing.T) string {
 	t.Helper()
-	d := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	d := filepath.Join(home, ".opencode", "bin")
+	if err := os.MkdirAll(d, 0750); err != nil {
+		t.Fatal(err)
+	}
 	p := filepath.Join(d, "opencode")
 	if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatalf("write fake launcher: %v", err)
@@ -122,6 +127,7 @@ func TestUpdateAgent_OpenCode(t *testing.T) {
 	stubOpenCodeInstall(t, scanner.OpenCodeInstallInfo{Method: scanner.OpenCodeMethodCurl, BinPath: exe})
 
 	item := &model.Item{Name: agentOpenCode, Category: model.CatAgent, Status: model.StatusOutdated}
+	scannedOpenCode(t, item)
 	res := updateAgent(context.Background(), item, SilentOptions())
 	if !res.Success || item.Status != model.StatusDone {
 		t.Fatalf("expected success/done, got success=%v status=%v err=%q", res.Success, item.Status, res.Error)
@@ -136,6 +142,7 @@ func TestExecutePreparedBatch_OpenCodeKeepsHealthCheck(t *testing.T) {
 	exe := tempExecutable(t)
 	stubOpenCodeInstall(t, scanner.OpenCodeInstallInfo{Method: scanner.OpenCodeMethodCurl, BinPath: exe})
 	item := &model.Item{Name: agentOpenCode, Category: model.CatAgent}
+	scannedOpenCode(t, item)
 	batch, err := PrepareUpdateBatch(context.Background(), model.CatAgent, []*model.Item{item})
 	if err != nil {
 		t.Fatal(err)

@@ -48,13 +48,6 @@ func (env workerEnv) ctxWithElev() context.Context {
 	return env.ctx
 }
 
-// withSession returns a copy of the env with the session replaced (e.g.
-// after a mid-run elevation grant).
-func (env workerEnv) withSession(sess *elevate.Session) workerEnv {
-	env.sess = sess
-	return env
-}
-
 // copyItems returns deep copies for a background batch. Items carry slices
 // (Paths, Details, Preserved), so a struct copy would share their backing
 // arrays with the live scan; Clone copies them too.
