@@ -106,12 +106,13 @@ func (s Status) String() string {
 
 // Item represents a single updatable/cleanable entity.
 type Item struct {
-	Name         string   // display name (e.g., "btop", "OpenCode")
-	PackageID    string   // source-specific ID (e.g. MAS adam ID)
-	Prefix       string   // npm global prefix when the item lives outside the default one ("" = default)
-	Category     Category // group
-	CurrentVer   string   // installed version ("" if N/A)
-	AvailableVer string   // version available ("" if up to date)
+	AgentInstall AgentInstall // identity of the agent probed on PATH, copied with the item
+	Name         string       // display name (e.g., "btop", "OpenCode")
+	PackageID    string       // source-specific ID (e.g. MAS adam ID)
+	Prefix       string       // npm global prefix when the item lives outside the default one ("" = default)
+	Category     Category     // group
+	CurrentVer   string       // installed version ("" if N/A)
+	AvailableVer string       // version available ("" if up to date)
 	Status       Status
 	Error        string // why the check failed (short, single line; "" if none)
 	HoldReason   string // what keeps a StatusHeld item back ("apt-mark hold", "UPDASH_HOLD apt:nvidia-*")

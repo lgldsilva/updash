@@ -203,7 +203,12 @@ func parseArgs(args []string) (mode string, cfg cli.Config, err error) {
 		}
 		i++
 		onlyGiven = onlyGiven || which == "only"
-		itemGiven = itemGiven || which == "item"
+		if which == "item" {
+			if itemGiven {
+				return "", cfg, errors.New("--item can only be given once")
+			}
+			itemGiven = true
+		}
 	}
 	// --update --clean (either order) is --all: update everything, then clean.
 	// A later exclusive mode (--check, --help, …) still wins.
@@ -213,7 +218,7 @@ func parseArgs(args []string) (mode string, cfg cli.Config, err error) {
 	if err := validateOnly(mode, cfg.Only, onlyGiven); err != nil {
 		return "", cfg, err
 	}
-	if err := validateItem(mode, cfg.Item, itemGiven, onlyGiven); err != nil {
+	if err := validateItem(seen, cfg.Item, itemGiven, onlyGiven); err != nil {
 		return "", cfg, err
 	}
 	if err := cli.ValidateJSONMode(mode, cfg.JSON); err != nil {
@@ -226,14 +231,14 @@ func parseArgs(args []string) (mode string, cfg cli.Config, err error) {
 // but a plain --update: --item narrows one update to one agent, so it cannot
 // be combined with --only (another narrowing), with --all/--clean (a wider
 // run) or with a mode that updates nothing.
-func validateItem(mode, item string, given, onlyGiven bool) error {
+func validateItem(seen map[string]bool, item string, given, onlyGiven bool) error {
 	if !given {
 		return nil
 	}
-	if strings.TrimSpace(item) == "" {
+	if strings.TrimSpace(item) == "" || strings.HasPrefix(strings.TrimSpace(item), "-") {
 		return fmt.Errorf("--item requires a non-empty agent name")
 	}
-	if mode != "update" {
+	if !seen["update"] || len(seen) != 1 {
 		return fmt.Errorf("--item requires --update alone (not --check, --clean, --all or the TUI)")
 	}
 	if onlyGiven {

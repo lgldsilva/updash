@@ -33,25 +33,6 @@ func TestClassifyOpenCodePath(t *testing.T) {
 	}
 }
 
-func TestNpmPrefixForPath(t *testing.T) {
-	cases := []struct {
-		path string
-		want string
-	}{
-		{"/usr/lib/node_modules/opencode-ai/bin/opencode", "/usr"},
-		{"/home/u/.local/lib/node_modules/opencode-ai/bin/opencode", "/home/u/.local"},
-		{"C:/Users/u/AppData/Roaming/npm/node_modules/opencode-ai/bin/opencode", "C:/Users/u/AppData/Roaming/npm"},
-		{"/home/u/.opencode/bin/opencode", ""},
-		{"node_modules/opencode-ai/bin/opencode", ""},
-	}
-	for _, tc := range cases {
-		want := filepath.FromSlash(tc.want)
-		if got := NpmPrefixForPath(tc.path); got != want {
-			t.Errorf("NpmPrefixForPath(%q) = %q, want %q", tc.path, got, want)
-		}
-	}
-}
-
 // A path under a global node_modules whose directory is not writable is the
 // Manjaro case: `opencode upgrade` cannot succeed there.
 func TestOpenCodeInstall_SystemPrefix(t *testing.T) {
@@ -64,8 +45,8 @@ func TestOpenCodeInstall_SystemPrefix(t *testing.T) {
 	if got.Method != OpenCodeMethodNpm || !got.SystemPrefix {
 		t.Fatalf("got %+v, want npm install under a system prefix", got)
 	}
-	if got.NpmPrefix != filepath.FromSlash("/usr") {
-		t.Fatalf("NpmPrefix = %q, want /usr", got.NpmPrefix)
+	if got.BinPath != "/usr/lib/node_modules/opencode-ai/bin/opencode" {
+		t.Fatalf("resolved path %q", got.BinPath)
 	}
 }
 
@@ -76,7 +57,7 @@ func TestOpenCodeInstall_UserOwnedCurl(t *testing.T) {
 	t.Cleanup(func() { openCodeDirWritable = prev })
 
 	got := OpenCodeInstall()
-	if got.Method != OpenCodeMethodCurl || got.SystemPrefix || got.NpmPrefix != "" {
+	if got.Method != OpenCodeMethodCurl || got.SystemPrefix {
 		t.Fatalf("got %+v, want a writable curl install", got)
 	}
 }
@@ -131,12 +112,6 @@ func stubOpenCodeLookup(t *testing.T, path string, err error) {
 	openCodeLookPath = func(string) (string, error) { return path, err }
 	openCodeEvalSymlinks = func(p string) (string, error) { return p, nil }
 	t.Cleanup(func() { openCodeLookPath, openCodeEvalSymlinks = prevLook, prevEval })
-}
-
-func TestNpmPrefixForPath_RootLevel(t *testing.T) {
-	if got := NpmPrefixForPath("/node_modules/opencode-ai/bin/opencode"); got != string(filepath.Separator) {
-		t.Fatalf("got %q, want the filesystem root", got)
-	}
 }
 
 // A binary owned by the distro package manager must be reported as such: it is

@@ -3,8 +3,10 @@ package scanner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -26,6 +28,9 @@ const (
 	policyManual     = "manual reinstall / app update"
 	verNoneInstalled = "none installed"
 )
+
+// Registry and outdated fields contain a version, unlike free-form --version output.
+var publishedVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
 
 var semverRE = regexp.MustCompile(`\d+\.\d+\.\d+[a-zA-Z0-9.-]*`)
 
@@ -113,8 +118,7 @@ func agentCatalog() []agentDef {
 		// npm-managed fallback installs the new version.
 		{name: "Copilot CLI", binary: binCopilot, verCmd: []string{binCopilot, flagVersion}, mode: agentUpdateAuto, npmPackage: "@github/copilot"},
 		// Crush is npm-published (@charmland/crush) but frequently installed
-		// into a non-default prefix; the updater resolves the owning prefix at
-		// plan time (agentPlans hook).
+		// into a non-default prefix; the scanner identifies the owning prefix.
 		{name: "Crush", binary: "crush", verCmd: []string{"crush", flagVersion}, mode: agentUpdateAuto, npmPackage: "@charmland/crush"},
 		{name: "Cursor", binary: binCursor, verCmd: []string{binCursor, flagVersion}, mode: agentUpdateManual},
 		{name: binPi, binary: binPi, verCmd: []string{binPi, flagVersion}, mode: agentUpdateAuto, npmPackage: "@earendil-works/pi-coding-agent", updateCmd: npmGlobalInstallCmd("@earendil-works/pi-coding-agent")},
@@ -224,35 +228,37 @@ func ClassifyAgyUpdateOutput(out string) string {
 func (s *AgentSource) Scan(ctx context.Context, plat model.PlatformInfo) ([]*model.Item, error) {
 	catalog := agentCatalog()
 	var installed []agentDef
-	// paths is the PATH entry each installed agent resolved to: the
-	// installation an item speaks for is identified from it before any
-	// version verdict is trusted.
-	paths := make(map[string]string)
+	var paths []model.AgentInstall
 	for _, a := range catalog {
 		if path, err := exec.LookPath(a.binary); err == nil {
+			resolved, _ := filepath.EvalSymlinks(path)
+			paths = append(paths, model.AgentInstall{BinPath: path, Resolved: resolved})
 			installed = append(installed, a)
-			paths[a.name] = path
 		}
 	}
 	if len(installed) == 0 {
 		return []*model.Item{infoItem("agents", model.CatAgent, verNoneInstalled)}, nil
 	}
 	items := probeAgentsConcurrently(ctx, plat, installed)
-	if plat.HasNpm {
-		installedVersions := npmInstalledVersions(ctx)
-		trusted := npmTrustedAgentItems(ctx, items, paths)
-		if err := applyNpmOutdatedToAgents(ctx, items, catalog, installedVersions); err != nil {
-			// A failed or unreadable `npm outdated` is not "nothing is
-			// outdated". Leave managed agents unverified instead of OK.
-			markNpmManagedUnverified(items, installedVersions, err, trusted)
-		} else {
-			// npm omits up-to-date packages from `npm outdated`, so a managed
-			// agent absent from a successful merge is affirmatively fresh.
-			markNpmManagedFresh(items, installedVersions, trusted)
+	for i, it := range items {
+		it.AgentInstall = AgentInstallOf(it)
+		if it.AgentInstall.BinPath != paths[i].BinPath || it.AgentInstall.Resolved != paths[i].Resolved || it.AgentInstall.Resolved == "" {
+			it.Status, it.Error = model.StatusUnverified, "agent installation changed during version probe"
 		}
-		resolveRegistryLatestFrom(ctx, items, catalog, trusted)
+	}
+	if plat.HasNpm {
+		classifyActivePrefix(ctx, items)
+		resolveAgentFreshness(ctx, items, catalog, npmInstalledVersions(ctx))
 	}
 	applyOpenCodeShadow(ctx, items)
+	for _, it := range items {
+		if !plat.HasNpm && it.Status == model.StatusInfo && it.PackageID != "" && it.Log == "" {
+			it.Status, it.Error = model.StatusUnverified, "npm unavailable for version check"
+		}
+		if it.AgentInstall.Method == model.AgentInstallOther && AgentKeepPolicy(it.Name) == "" {
+			it.Status, it.Error = model.StatusUnverified, it.Name+" at "+it.AgentInstall.BinPath+" is not managed by npm or a supported updater — use its own installer"
+		}
+	}
 	return items, nil
 }
 
@@ -301,8 +307,9 @@ func probeAgentItem(ctx context.Context, plat model.PlatformInfo, a agentDef) *m
 	}
 	var ok bool
 	it.CurrentVer, ok = probeAgentVersionOK(ctx, a.verCmd)
-	if !ok {
+	if !ok || it.CurrentVer == "" || (a.mode == agentUpdateAuto && !semverRE.MatchString(it.CurrentVer)) {
 		it.Status = model.StatusUnverified
+		it.Error = "no readable version from --version"
 		return it
 	}
 	if a.binary == binOpenCode {
@@ -328,75 +335,45 @@ func npmInstalledVersions(ctx context.Context) map[string]string {
 	return versions
 }
 
-// npmTrustedAgentItems resolves, for every npm-packaged agent, whether the
-// binary on PATH is the active prefix's npm installation. Only then do the
-// active-prefix `npm ls` / `npm outdated` verdicts describe the copy that
-// actually runs. A binary in another npm prefix gets that Prefix recorded
-// so the planner updates it where it lives; a non-npm binary (Homebrew, a
-// standalone download, bun/pnpm) is left to the registry. Trusting the
-// active prefix blindly let a stale PATH copy read as fresh because a
-// different copy happened to be current. The active prefix is probed only
-// when some binary is npm-managed at all.
-func npmTrustedAgentItems(ctx context.Context, items []*model.Item, paths map[string]string) map[*model.Item]bool {
-	trusted := make(map[*model.Item]bool)
-	var npmManaged []*model.Item
+// Probe the active prefix at most once, and only for confirmed packages.
+func classifyActivePrefix(ctx context.Context, items []*model.Item) {
+	active := sync.OnceValue(func() string { return activeNpmPrefix(ctx) })
 	for _, it := range items {
-		if it == nil || it.PackageID == "" || paths[it.Name] == "" {
-			continue
-		}
-		if IdentifyAgentInstall(paths[it.Name], "").Prefix != "" {
-			npmManaged = append(npmManaged, it)
+		if it != nil && it.AgentInstall.Prefix != "" && sameDir(it.AgentInstall.Prefix, active()) {
+			it.AgentInstall.Method = model.AgentInstallNpmActive
 		}
 	}
-	if len(npmManaged) == 0 {
-		return trusted
-	}
-	active := activeNpmPrefix(ctx)
-	for _, it := range npmManaged {
-		inst := IdentifyAgentInstall(paths[it.Name], active)
-		if inst.Method == AgentInstallNpmActive {
-			trusted[it] = true
-			continue
-		}
-		it.Prefix = inst.Prefix
-	}
-	return trusted
 }
 
-// markNpmManagedFresh affirms agents whose npm package is installed in the
-// active prefix, was not flagged by a successful npm-outdated merge, and
-// whose PATH binary is that very installation (trusted): their installed
-// version equals the latest npm knows about.
-func markNpmManagedFresh(items []*model.Item, installedVersions map[string]string, trusted map[*model.Item]bool) {
+// Only an inventory matching the actual executable can vouch for it.
+// Missing, stale and other-prefix inventories fall through to npm view.
+func resolveAgentFreshness(ctx context.Context, items []*model.Item, catalog []agentDef, inventory map[string]string) {
+	var managed []*model.Item
 	for _, it := range items {
-		if it == nil || it.Status != model.StatusInfo || it.PackageID == "" || !trusted[it] {
+		if npmInventoryMatches(it, inventory) {
+			managed = append(managed, it)
+		}
+	}
+	err := applyNpmOutdatedToAgents(ctx, managed, catalog, inventory)
+	for _, it := range managed {
+		if it.Status != model.StatusInfo {
 			continue
 		}
-		if _, managed := installedVersions[it.PackageID]; managed {
+		if err != nil {
+			it.Status, it.Error = model.StatusUnverified, errCause(err)
+		} else {
 			it.Status = model.StatusOK
 		}
 	}
+	resolveRegistryLatestFrom(ctx, items, catalog, inventory)
 }
 
-// markNpmManagedUnverified records that the npm-outdated probe could not be
-// trusted. Only StatusInfo rows of trusted installations are touched: a
-// version probe that already failed stays unverified with its own cause,
-// and a copy the active prefix does not own is judged by the registry.
-func markNpmManagedUnverified(items []*model.Item, installedVersions map[string]string, cause error, trusted map[*model.Item]bool) {
-	msg := errCause(cause)
-	if msg == "" {
-		msg = "npm outdated probe failed"
+func npmInventoryMatches(it *model.Item, inventory map[string]string) bool {
+	if it == nil || it.AgentInstall.Method != model.AgentInstallNpmActive {
+		return false
 	}
-	for _, it := range items {
-		if it == nil || it.Status != model.StatusInfo || it.PackageID == "" || !trusted[it] {
-			continue
-		}
-		if _, managed := installedVersions[it.PackageID]; !managed {
-			continue
-		}
-		it.Status = model.StatusUnverified
-		it.Error = msg
-	}
+	v := inventory[it.PackageID]
+	return v != "" && normalizeAgentVer(v) == normalizeAgentVer(it.CurrentVer)
 }
 
 // applyNpmOutdatedToAgents merges `npm outdated -g` (batched by explicit name)
@@ -473,10 +450,20 @@ func npmOutdatedLatestFor(ctx context.Context, pkgs []string) (map[string]string
 	sort.Strings(pkgs)
 	args := append([]string{"outdated", flagGlobal, flagJSON}, pkgs...)
 	out, err := execCommand(ctx, binNpm, args...)
-	if err != nil && strings.TrimSpace(string(out)) == "" {
+	if err != nil && !isExitCode(err, 1) {
 		return nil, err
 	}
-	return parseNpmOutdatedLatest(out)
+	latest, parseErr := parseNpmOutdatedLatest(out)
+	if parseErr != nil {
+		return nil, parseErr
+	}
+	if err != nil && len(latest) == 0 {
+		return nil, err
+	}
+	if strings.TrimSpace(string(out)) == "null" {
+		return nil, errors.New("npm outdated returned null")
+	}
+	return latest, nil
 }
 
 func applyLatestToAgents(items []*model.Item, catalog []agentDef, latestByPkg map[string]string) {
@@ -493,7 +480,7 @@ func applyLatestToAgents(items []*model.Item, catalog []agentDef, latestByPkg ma
 // bounded-parallel probes (they are network-bound with a per-probe budget;
 // a serial loop over many non-npm agents sums several seconds of latency).
 // trusted items were already decided by the active-prefix npm merge.
-func resolveRegistryLatestFrom(ctx context.Context, items []*model.Item, catalog []agentDef, trusted map[*model.Item]bool) {
+func resolveRegistryLatestFrom(ctx context.Context, items []*model.Item, catalog []agentDef, inventory map[string]string) {
 	defByName := make(map[string]agentDef, len(catalog))
 	for _, a := range catalog {
 		defByName[a.name] = a
@@ -523,7 +510,7 @@ func resolveRegistryLatestFrom(ctx context.Context, items []*model.Item, catalog
 		// (trusted) was decided by the npm merge; any other copy — another
 		// prefix, a non-npm binary — is compared against the registry.
 		pkg := agentFreshnessPackage(it, a)
-		if pkg == "" || trusted[it] {
+		if pkg == "" || npmInventoryMatches(it, inventory) {
 			continue
 		}
 		a.npmPackage = pkg
@@ -531,12 +518,12 @@ func resolveRegistryLatestFrom(ctx context.Context, items []*model.Item, catalog
 	}
 	probeBounded(len(targets), registryProbeConcurrency, func(i int) {
 		t := targets[i]
-		if latest := registryLatest(ctx, t.a); latest != "" {
+		if latest := registryLatest(ctx, t.a); publishedVersion.MatchString(latest) {
 			ApplyAgentOutdated(t.it, latest)
 		} else if t.it.Status != model.StatusUnverified {
 			// The probe could not confirm a version: do not leave the item
 			// claiming an affirmative status it never verified.
-			t.it.Status = model.StatusUnverified
+			t.it.Status, t.it.Error = model.StatusUnverified, "could not confirm the latest version"
 		}
 	})
 }

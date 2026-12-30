@@ -95,3 +95,21 @@ func captureMainStdout(t *testing.T, fn func()) string {
 	_ = r.Close()
 	return buf.String()
 }
+
+func TestItemRejectsEveryConflictingModeInEitherOrder(t *testing.T) {
+	for flag, mode := range modeFlags {
+		if mode == "update" {
+			continue
+		}
+		for _, args := range [][]string{{flag, "--update", "--item", "codex"}, {"--update", "--item", "codex", flag}} {
+			if _, _, err := parseArgs(args); err == nil {
+				t.Errorf("accepted %q", args)
+			}
+		}
+	}
+	for _, args := range [][]string{{"--update", "--item", "codex", "--item", "agy"}, {"--update", "--item", "--check"}, {"--update", "--item", "-q"}} {
+		if _, _, err := parseArgs(args); err == nil {
+			t.Errorf("accepted %q", args)
+		}
+	}
+}

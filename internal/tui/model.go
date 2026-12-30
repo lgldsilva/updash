@@ -11,6 +11,7 @@ import (
 	"github.com/lgldsilva/updash/internal/elevate"
 	"github.com/lgldsilva/updash/internal/model"
 	"github.com/lgldsilva/updash/internal/platform"
+	"github.com/lgldsilva/updash/internal/updater"
 )
 
 // State holds all UI state.
@@ -59,10 +60,11 @@ type State struct {
 	PendingUpdateRequiresElevation bool
 
 	// Elevation (sudo password cached for the session)
-	PasswordInput string
-	PasswordError string
-	ElevSession   *elevate.Session
-	ElevWait      chan *elevate.Session // receives the validated session for a waiting worker (nil on cancel)
+	PasswordInput    string
+	PasswordError    string
+	ElevSession      *elevate.Session
+	mixedAgentUpdate bool
+	ElevWait         chan *elevate.Session // receives the validated session for a waiting worker (nil on cancel)
 
 	// Progress tracking (written only from event loop)
 	UpdateTotal  int
@@ -371,6 +373,9 @@ func scanProblemLine(sum *model.SourceSummary, it *model.Item) (string, bool) {
 		return "", false
 	}
 	detail := it.CurrentVer
+	if it.Category == model.CatAgent && it.Error != "" {
+		detail = it.Error
+	}
 	if detail == "" {
 		detail = "scan failed"
 	}
@@ -454,12 +459,13 @@ func (s *State) elevationSessionReady() bool {
 // cancelled. It prompts via ElevRequiredMsg carrying the wait channel; the
 // event loop delivers the validated session (or nil on cancel) through
 // that channel — the channel handoff keeps the worker off State fields.
-func waitForElevation(ctx context.Context, program Sender, generation uint64, reason string, sess *elevate.Session) (*elevate.Session, error) {
+func waitForElevation(ctx context.Context, program Sender, msg ElevRequiredMsg, sess *elevate.Session) (*elevate.Session, error) {
 	if sess != nil && sess.Ready() {
 		return sess, nil
 	}
 	wait := make(chan *elevate.Session, 1)
-	program.Send(ElevRequiredMsg{Generation: generation, Reason: reason, Wait: wait})
+	msg.Wait = wait
+	program.Send(msg)
 	select {
 	case got := <-wait:
 		if got == nil || !got.Ready() {
@@ -520,11 +526,24 @@ func checkPasswordlessElevation(generation uint64) tea.Cmd {
 // probe: passwordless sudo continues straight away, otherwise the password
 // dialog opens.
 func (s *State) HandlePasswordless(ok bool, program Sender) tea.Cmd {
+	s.mixedAgentUpdate = false
 	if ok {
 		sess := elevate.NewSession()
 		sess.SetPasswordless()
 		s.ElevSession = sess
 		return s.finishConfirm(program)
+	}
+	// Another source may be the only one requiring sudo. Cancelling here would
+	// discard the whole confirmation, including actions that need no sudo.
+	for _, group := range s.PendingUpdateBatches {
+		if group.category != model.CatAgent {
+			continue
+		}
+		plans := group.batch.Plans()
+		if updater.PlansHaveUnelevatedWork(plans) {
+			s.mixedAgentUpdate = true
+			return s.finishConfirm(program)
+		}
 	}
 	s.ShowPassword = true
 	s.PasswordInput = ""

@@ -17,11 +17,10 @@ var openCodeStat = os.Stat
 // on any host (same pattern as the other OpenCode I/O vars).
 var runtimeGOOS = runtime.GOOS
 
-// shadow status gate. An outdated/error/unverified item already carries a
-// stronger conclusion than the shadow fact, so it wins without any probe.
+// shadow status gate. An unreadable version cannot establish a shadow.
 func shadowCheckAllowed(st model.Status) bool {
 	switch st {
-	case model.StatusOutdated, model.StatusError, model.StatusUnverified:
+	case model.StatusError, model.StatusUnverified:
 		return false
 	}
 	return true
@@ -141,7 +140,11 @@ func applyOpenCodeShadow(ctx context.Context, items []*model.Item) {
 		}
 		if log := classifyOpenCodeShadow(ctx, it); log != "" {
 			it.Log = log
-			it.Status = model.StatusInfo
+			if it.Status == model.StatusOutdated {
+				it.Status, it.Error = model.StatusUnverified, log
+			} else {
+				it.Status = model.StatusInfo
+			}
 		}
 		return
 	}

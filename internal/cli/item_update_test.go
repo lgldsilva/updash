@@ -51,6 +51,7 @@ func writeItemFixture(t *testing.T, plain bool) itemFixture {
 		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
 			t.Fatal(err)
 		}
+		fixtureFile(t, filepath.Join(filepath.Dir(filepath.Dir(target)), "package.json"), `{"name":"@openai/codex"}`)
 		if err := os.WriteFile(target, []byte(codexBody), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -112,6 +113,12 @@ func codexRow(status model.Status) *model.Item {
 	return it
 }
 
+func updatedCodexRow() *model.Item {
+	it := codexRow(model.StatusOK)
+	it.CurrentVer = "1.3.0"
+	return it
+}
+
 func agentSummary(items ...*model.Item) *model.SourceSummary {
 	return &model.SourceSummary{Category: model.CatAgent, Icon: "🤖", Label: "AI Agents", Items: items}
 }
@@ -130,6 +137,12 @@ func itemScan(t *testing.T, passes ...[]*model.Item) {
 		fresh := make([]*model.Item, 0, len(passes[call-1]))
 		for _, it := range passes[call-1] {
 			copyOf := *it
+			if it.Name == "Codex" && os.Getenv(itemStampEnv) != "" {
+				copyOf.AgentInstall = scanner.AgentInstallOf(&copyOf)
+				if copyOf.AgentInstall.Prefix != "" && copyOf.AgentInstall.Prefix == os.Getenv(itemActiveEnv) {
+					copyOf.AgentInstall.Method = model.AgentInstallNpmActive
+				}
+			}
 			fresh = append(fresh, &copyOf)
 		}
 		return []*model.SourceSummary{agentSummary(fresh...)}
@@ -281,8 +294,8 @@ func TestRunUpdate_Item_DryRunNamesTheIdentifiedInstall(t *testing.T) {
 		}
 	}
 	calls := fx.calls(t)
-	if len(calls) != 1 || calls[0] != "config get prefix" {
-		t.Fatalf("dry-run must only ask npm for its prefix, got %v", calls)
+	if len(calls) != 0 {
+		t.Fatalf("dry-run must reuse the scanned prefix, got %v", calls)
 	}
 }
 
@@ -320,7 +333,7 @@ func TestRunUpdate_Item_RefusesNonNpmBinaryBeforeExecuting(t *testing.T) {
 func TestRunUpdate_Item_ExecutesOnceAndVerifies(t *testing.T) {
 	restoreHooks(t)
 	fx := writeItemFixture(t, false)
-	itemScan(t, []*model.Item{codexRow(model.StatusOutdated)}, []*model.Item{codexRow(model.StatusOK)})
+	itemScan(t, []*model.Item{codexRow(model.StatusOutdated)}, []*model.Item{updatedCodexRow()})
 	withRealUpdater(t)
 
 	ok, fail, code, out := runItem(t, Config{Item: "codex"})
@@ -334,8 +347,8 @@ func TestRunUpdate_Item_ExecutesOnceAndVerifies(t *testing.T) {
 	}
 	calls := fx.calls(t)
 	install := "install -g --prefix " + fx.legacy + " --allow-scripts=@openai/codex @openai/codex@latest"
-	if len(calls) != 2 || calls[0] != "config get prefix" || calls[1] != install {
-		t.Fatalf("exactly one prefix probe and one install were expected, got %q", calls)
+	if len(calls) != 1 || calls[0] != install {
+		t.Fatalf("exactly one install and no prefix probes were expected, got %q", calls)
 	}
 }
 
@@ -389,7 +402,7 @@ func TestRunUpdate_Item_OtherAgentsProblemsDoNotLeak(t *testing.T) {
 	restoreHooks(t)
 	writeItemFixture(t, false)
 	grok := &model.Item{Name: "Grok", Category: model.CatAgent, Status: model.StatusUnverified, CurrentVer: "installed", Error: "probe failed"}
-	itemScan(t, []*model.Item{grok, codexRow(model.StatusOutdated)}, []*model.Item{grok, codexRow(model.StatusOK)})
+	itemScan(t, []*model.Item{grok, codexRow(model.StatusOutdated)}, []*model.Item{grok, updatedCodexRow()})
 	withRealUpdater(t)
 
 	ok, _, code, out := runItem(t, Config{Item: "codex"})
@@ -453,5 +466,33 @@ func TestRejectItem_OutsideUpdate(t *testing.T) {
 		if err := fn(Config{Item: "codex"}); ExitCode(err) != 2 || !strings.Contains(err.Error(), "--item requires --update") {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+func TestItemAllManualPolicies(t *testing.T) {
+	for _, name := range scanner.ManualAgentNames() {
+		t.Run(name, func(t *testing.T) {
+			restoreHooks(t)
+			policy := scanner.AgentKeepPolicy(name)
+			itemScan(t, []*model.Item{{Category: model.CatAgent, Name: name, KeepPolicy: policy, Status: model.StatusInfo}})
+			mustNotUpdate(t)
+			if _, _, code, out := runItem(t, Config{Item: name}); code != 0 || !strings.Contains(out, policy) {
+				t.Errorf("code %d %s", code, out)
+			}
+		})
+	}
+}
+
+func TestItemInconclusiveAfterUpdate(t *testing.T) {
+	for _, status := range []model.Status{model.StatusUnverified, model.StatusError, model.StatusInfo, model.StatusHeld} {
+		t.Run(status.String(), func(t *testing.T) {
+			restoreHooks(t)
+			writeItemFixture(t, false)
+			itemScan(t, []*model.Item{codexRow(model.StatusOutdated)}, []*model.Item{codexRow(status)})
+			withRealUpdater(t)
+			if ok, _, code, out := runItem(t, Config{Item: "codex"}); ok != 1 || code != 2 || strings.Contains(out, "✓ Verified") {
+				t.Errorf("code %d %s", code, out)
+			}
+		})
 	}
 }

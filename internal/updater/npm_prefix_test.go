@@ -2,7 +2,6 @@ package updater
 
 import (
 	"context"
-	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
@@ -10,71 +9,6 @@ import (
 
 	"github.com/lgldsilva/updash/internal/model"
 )
-
-func withCrushBinary(t *testing.T, path, resolved string) {
-	t.Helper()
-	prevLook, prevEval := lookPath, evalSymlinks
-	lookPath = func(file string) (string, error) {
-		if file == "crush" {
-			return path, nil
-		}
-		return "", exec.ErrNotFound
-	}
-	evalSymlinks = func(p string) (string, error) { return resolved, nil }
-	t.Cleanup(func() { lookPath, evalSymlinks = prevLook, prevEval })
-}
-
-// Crush installed under a user-owned legacy prefix must be updated THERE, not
-// duplicated into the ambient prefix.
-func TestCrushUpgradePlan_NpmPrefix(t *testing.T) {
-	withCrushBinary(t, "/usr/local/bin/crush", "/home/u/.npm-global/lib/node_modules/@charmland/crush/run-crush.js")
-	plan := crushUpgradePlan()
-	if plan.Scope == CommandScopeManual {
-		t.Fatalf("expected a command plan, got manual: %+v", plan)
-	}
-	if plan.Name != npmCommand || plan.Elevated {
-		t.Fatalf("plan = %+v, want plain npm", plan)
-	}
-	want := []string{commandInstall, flagGlobal, flagPrefix, "/home/u/.npm-global", "--allow-scripts=@charmland/crush", "@charmland/crush@latest"}
-	if !slices.Equal(plan.Args, want) {
-		t.Fatalf("args = %v, want %v", plan.Args, want)
-	}
-}
-
-// A binary outside any npm layout has no safe npm target: plan an honest
-// manual reinstall instead of shadowing it with an npm copy.
-func TestCrushUpgradePlan_NotNpmManaged(t *testing.T) {
-	withCrushBinary(t, "/opt/crush/bin/crush", "/opt/crush/bin/crush")
-	plan := crushUpgradePlan()
-	if plan.Scope != CommandScopeManual || plan.Manual == "" {
-		t.Fatalf("want manual plan for non-npm layout, got %+v", plan)
-	}
-}
-
-func TestCrushUpgradePlan_BinaryMissing(t *testing.T) {
-	prev := lookPath
-	lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
-	t.Cleanup(func() { lookPath = prev })
-	if plan := crushUpgradePlan(); plan.Scope != CommandScopeManual {
-		t.Fatalf("want manual plan when crush is not found, got %+v", plan)
-	}
-}
-
-// agentPlans must route Crush through the prefix-aware hook (never through
-// the generic npm-managed fallback).
-func TestAgentPlans_CrushUsesPrefixHook(t *testing.T) {
-	withCrushBinary(t, "/usr/local/bin/crush", "/home/u/.npm-global/lib/node_modules/@charmland/crush/run-crush.js")
-	plans, err := agentPlans(context.Background(), []*model.Item{{Name: "Crush", Category: model.CatAgent, Status: model.StatusOutdated}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(plans) != 1 || plans[0].Scope == CommandScopeManual {
-		t.Fatalf("agentPlans(Crush) = %+v, want the prefix-aware npm plan", plans)
-	}
-	if !slices.Contains(plans[0].Args, "/home/u/.npm-global") {
-		t.Fatalf("plan args lost the resolved prefix: %v", plans[0].Args)
-	}
-}
 
 func TestGroupNpmByPrefix(t *testing.T) {
 	items := []*model.Item{

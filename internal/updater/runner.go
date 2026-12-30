@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
 
 	"github.com/lgldsilva/updash/internal/elevate"
 	"github.com/lgldsilva/updash/internal/scanner"
@@ -42,11 +41,6 @@ var geteuid = os.Geteuid
 
 // lookPath resolves a binary on PATH. Variable so tests can stub it.
 var lookPath = exec.LookPath
-
-// evalSymlinks resolves a path to its target. Variable so tests can stub
-// prefix resolution (the Crush planner maps the PATH binary back to the npm
-// prefix that owns it).
-var evalSymlinks = filepath.EvalSymlinks
 
 // runUpdateCmd is the subprocess primitive for the update path: it builds the
 // command, runs it, and returns the captured stdout/stderr. Output is always

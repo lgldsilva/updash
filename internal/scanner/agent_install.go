@@ -6,77 +6,58 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/lgldsilva/updash/internal/model"
 )
 
 // ErrUnknownAgent marks an --item value that matches no catalog agent name.
 var ErrUnknownAgent = errors.New("unknown agent")
 
-// AgentInstallMethod is the kind of installation behind an agent's PATH entry.
-type AgentInstallMethod int
-
-const (
-	// AgentInstallUnknown: no PATH entry (the agent is not installed).
-	AgentInstallUnknown AgentInstallMethod = iota
-	// AgentInstallNpmActive: the active npm global prefix owns the binary.
-	AgentInstallNpmActive
-	// AgentInstallNpmOther: an npm prefix that is not the active one owns it.
-	AgentInstallNpmOther
-	// AgentInstallOther: any other layout (Homebrew, a standalone download,
-	// bun/pnpm, pipx, a distro package).
-	AgentInstallOther
-)
-
-// AgentInstall is the identity of one agent installation: which executable
-// PATH resolves, where it really lives, and which npm prefix (if any) owns
-// it. Freshness and update planning must both be decided against this, never
-// against whatever copy a package manager happens to list first.
-type AgentInstall struct {
-	Method   AgentInstallMethod
-	BinPath  string // the PATH entry as exec.LookPath returned it
-	Resolved string // BinPath after symlink resolution
-	Prefix   string // npm prefix owning Resolved ("" when not npm-managed)
-}
-
-// IdentifyAgentInstall resolves the installation behind the PATH entry of an
-// agent binary. The entry is followed through its symlinks — npm links
-// <prefix>/bin/<name> into the package — and classified against the active
-// npm prefix ("" when it could not be determined: then no prefix is assumed
-// to be the active one). Filesystem only; no command runs.
-func IdentifyAgentInstall(binPath, activePrefix string) AgentInstall {
-	inst := AgentInstall{Method: AgentInstallUnknown, BinPath: binPath}
-	if binPath == "" {
+// IdentifyAgentInstall classifies one launcher using its catalog package.
+// A path alone never establishes npm ownership.
+func IdentifyAgentInstall(it *model.Item, binPath string) model.AgentInstall {
+	inst := model.AgentInstall{BinPath: binPath, PackageID: it.PackageID}
+	resolved, err := filepath.EvalSymlinks(binPath)
+	if err != nil || !filepath.IsAbs(resolved) {
 		return inst
 	}
-	resolved, err := filepath.EvalSymlinks(binPath)
-	if err != nil || resolved == "" {
-		resolved = binPath
-	}
 	inst.Resolved = resolved
-	inst.Prefix = NpmPrefixForPath(resolved)
-	switch {
-	case inst.Prefix == "":
-		inst.Method = AgentInstallOther
-	case activePrefix != "" && sameDir(inst.Prefix, activePrefix):
-		inst.Method = AgentInstallNpmActive
-	default:
-		inst.Method = AgentInstallNpmOther
+	inst.Method = model.AgentInstallOther
+	if foreignAgentPath(binPath) || foreignAgentPath(resolved) {
+		return inst
+	}
+	inst.Prefix, inst.ShimTarget = agentNpmPrefix(resolved, it.PackageID)
+	if inst.Prefix != "" {
+		inst.Method = model.AgentInstallNpmOther
+		return inst
+	}
+	_, npmOnly := AgentNpmInstallTarget(it.Name)
+	if !npmOnly && len(AgentUpdateCommand(it.Name)) != 0 && !hasNodeModules(resolved) && !strings.EqualFold(filepath.Ext(resolved), ".cmd") {
+		inst.Method = model.AgentInstallOwnUpdater
 	}
 	return inst
 }
 
-// AgentInstallOf resolves the installation of a catalog agent by name
-// (catalog name, case-sensitive). An agent without a PATH entry comes back
-// as AgentInstallUnknown.
-func AgentInstallOf(name, activePrefix string) AgentInstall {
-	a, ok := lookupAgentDef(name)
-	if !ok {
-		return AgentInstall{}
+// AgentInstallOf re-reads the PATH entry and package ownership. The active
+// prefix affects freshness, never which installation is selected for writes.
+func AgentInstallOf(it *model.Item) model.AgentInstall {
+	path, err := exec.LookPath(AgentBinary(it.Name))
+	if err != nil {
+		return model.AgentInstall{}
 	}
-	path, err := exec.LookPath(a.binary)
-	if err != nil || path == "" {
-		return AgentInstall{}
+	return IdentifyAgentInstall(it, path)
+}
+
+// SameAgentInstall ignores only the ambient npm configuration. Both npm
+// methods must have independently confirmed the same physical package.
+func SameAgentInstall(a, b model.AgentInstall) bool {
+	if a.Method == model.AgentInstallNpmActive {
+		a.Method = model.AgentInstallNpmOther
 	}
-	return IdentifyAgentInstall(path, activePrefix)
+	if b.Method == model.AgentInstallNpmActive {
+		b.Method = model.AgentInstallNpmOther
+	}
+	return a.Resolved != "" && a == b
 }
 
 // AgentCatalogNames lists the display names accepted by --item, sorted.
@@ -129,8 +110,7 @@ func AgentBinary(name string) string {
 
 // AgentNpmInstallTarget reports whether an agent is updated through the
 // generic `npm install -g <pkg>` (no updater of its own) and names that
-// package. Those are the agents whose copy the npm prefix decides. Crush is
-// one too; the planner resolves its owning prefix through its own hook.
+// package. Those are the agents whose copy the npm prefix decides. Crush uses the same path.
 func AgentNpmInstallTarget(name string) (string, bool) {
 	a, ok := lookupAgentDef(name)
 	if !ok || a.mode != agentUpdateAuto || a.npmPackage == "" {
@@ -140,4 +120,23 @@ func AgentNpmInstallTarget(name string) (string, bool) {
 		return "", false
 	}
 	return a.npmPackage, true
+}
+
+// AgentVerificationProblem checks identity before freshness. A matching
+// outdated row is conclusive and is reported separately as still outdated.
+func AgentVerificationProblem(before, after *model.Item) string {
+	switch {
+	case after == nil:
+		return "no longer reported by the agent scan after the update"
+	case !SameAgentInstall(before.AgentInstall, after.AgentInstall) || before.PackageID != after.PackageID:
+		return "installation changed since scan"
+	case after.Status == model.StatusOK && before.AvailableVer != "" && before.CurrentVer == after.CurrentVer:
+		return "installed version did not change"
+	case after.Status == model.StatusOK && after.CurrentVer != "":
+		return ""
+	case after.Status == model.StatusOutdated, after.Status == model.StatusInfo && AgentUpdatesWithoutFreshness(after.Name):
+		return ""
+	default:
+		return strings.TrimSpace(after.Status.String() + " " + after.Error)
+	}
 }

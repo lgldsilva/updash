@@ -178,7 +178,7 @@ func printAgentSummary(s *model.SourceSummary) (outdated, needsSudo, manualOnly 
 			case model.StatusInfo:
 				fmt.Printf("    ℹ %s  %s (%s)\n", it.Name, it.CurrentVer, agentInfoNote(it))
 			case model.StatusUnverified:
-				fmt.Printf("    ? %s  %s (verification failed)\n", it.Name, it.CurrentVer)
+				fmt.Printf("    ? %s  %s (verification failed)\n", it.Name, probeLine(it))
 			case model.StatusError:
 				fmt.Printf("    ✘ %s  %s\n", it.Name, probeLine(it))
 			}
@@ -269,8 +269,11 @@ func PrintVerifyReport(
 	results []*updater.Result,
 	ok, fail, skipped int,
 ) verifyStats {
+	return printVerifyReport(updates, results, verifyStats{updated: ok, skipped: skipped, failed: fail}, false)
+}
+
+func printVerifyReport(updates []*model.SourceSummary, results []*updater.Result, stats verifyStats, incomplete bool) verifyStats {
 	resultByItem := indexResults(results)
-	stats := verifyStats{updated: ok, skipped: skipped, failed: fail}
 
 	groups := classifyRemaining(updates, resultByItem, &stats)
 	// The execution counter (fail) counts every unsuccessful command, but the
@@ -283,10 +286,17 @@ func PrintVerifyReport(
 	blind := blindUpdateFailures(updates, results)
 	stats.failed = len(groups.failed) + len(blind)
 	stats.manual = len(groups.manual)
-	printVerifyHeader(ok, stats.failed, skipped, stats.unattempted)
+	printVerifyHeader(stats.updated, stats.failed, stats.skipped, stats.unattempted)
 
 	if stats.remaining == 0 && len(blind) == 0 {
-		printVerifiedClean(stats.unattempted, countStatus(model.StatusHeld, updates))
+		switch {
+		case incomplete:
+			fmt.Println("\n⚠ Verification incomplete")
+		case len(checkedOnUpdateItems(updates)) > 0:
+			fmt.Println("\nℹ No known updates remain — freshness not verified for agents checked on update")
+		default:
+			printVerifiedClean(stats.unattempted, countStatus(model.StatusHeld, updates))
+		}
 		printVerifyUnattempted(groups.unattempted)
 		return stats
 	}

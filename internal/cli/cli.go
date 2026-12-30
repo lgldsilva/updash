@@ -129,6 +129,9 @@ func printSkippedSources(action string, groups ...[]*model.SourceSummary) int {
 	fmt.Printf("\n⚠ %s: %d problem(s) skipped — errors or unverified:\n", action, len(problems))
 	for _, p := range problems {
 		detail := p.Current
+		if p.Error != "" {
+			detail += " — " + p.Error
+		}
 		if detail == "" {
 			detail = p.Status
 		}
@@ -228,6 +231,9 @@ func RunUpdate(ctx context.Context, cfg Config) (int, int, error) {
 	}
 	plat := detectPlatform()
 	if cfg.Item != "" {
+		if cfg.Only != "" || cfg.Clean || cfg.JSON {
+			return 0, 0, &ExitError{Code: 2, Err: fmt.Errorf("--item requires --update alone")}
+		}
 		return runItemUpdate(ctx, cfg, plat)
 	}
 	sel, err := resolvePhase(plat, scanner.ScopeUpdate, cfg.Only)
@@ -306,18 +312,27 @@ func verifyUpdateResults(ctx context.Context, pass updatePass, results []*update
 	fmt.Println("\n🔍 Verifying...")
 	updates2, _, _ := scanPhase(ctx, pass.plat, pass.sel)
 	if pass.item != "" {
-		// --item verifies its own row only; another agent's probe result
-		// is neither a skipped problem nor a hidden failure of this run. A row
-		// that vanished cannot be read as "nothing outdated": the update may
-		// have removed the very installation it was asked to renew.
 		updates2 = restrictToAgentItem(updates2, pass.item)
-		if updates2 == nil {
-			return reportVanishedItem(pass.item, ok, fail, skipped)
+		pass.cfg.Strict = true
+	}
+	problems := agentVerificationProblems(updates2, results)
+	if pass.item != "" && len(problems) > 0 {
+		printVerifyHeader(ok, fail, skipped, 0)
+		reason := problems[0]
+		if fail > 0 {
+			reason = fmt.Sprintf("%d update(s) failed; %s", fail, reason)
 		}
+		return ok, fail, &ExitError{Code: 2, Failed: fail > 0, Err: errors.New(reason)}
 	}
 	conclusive2, skipped2 := partitionConclusive(updates2)
 	skippedCount += printSkippedSources("verify", skipped2)
-	stats := PrintVerifyReport(conclusive2, results, ok, fail, skipped)
+	if len(problems) > 0 && len(skipped2) == 0 {
+		skippedCount += len(problems)
+	}
+	stats := printVerifyReport(conclusive2, results, verifyStats{updated: ok, failed: fail, skipped: skipped}, skippedCount > 0)
+	if pass.item != "" && fail > stats.failed {
+		stats.failed = fail
+	}
 	return ok, stats.failed, updateOutcomeErr(pass.cfg, stats, skippedCount)
 }
 
@@ -766,12 +781,15 @@ type categoryElevation struct {
 
 // categoryResultsAfterElevation runs the batch, or skips it when elevation was
 // declined. npm is one plan per prefix: a declined password skips only the
-// elevated groups and still updates user-owned prefixes. Other categories stay
+// elevated groups and still updates user-owned prefixes. Agents skip only elevated plans. Other categories stay
 // whole-batch skips. The npm path uses batchCtx so it does not inherit a
 // cancelled elevation context.
 func categoryResultsAfterElevation(batchCtx, elevCtx context.Context, cat model.Category, in categoryElevation) []*updater.Result {
 	if !in.batchSkipped {
 		return executePreparedBatch(elevCtx, in.prepared, in.opts)
+	}
+	if cat == model.CatAgent {
+		return executePreparedBatch(batchCtx, in.prepared.SkipElevatedAgents(in.skipReason), in.opts)
 	}
 	if cat == model.CatNpm && updater.PlansHaveUnelevatedWork(in.prepared.Plans()) {
 		return executeNpmSkippingElevated(batchCtx, in.prepared, in.opts, in.skipReason)

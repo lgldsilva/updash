@@ -327,7 +327,12 @@ func TestMarkNpmManagedFresh(t *testing.T) {
 		{Name: "Codex", PackageID: "@openai/codex", Status: model.StatusOutdated},
 		{Name: "Grok", Status: model.StatusInfo},
 	}
-	markNpmManagedFresh(items, map[string]string{"@github/copilot": "1.0.90"}, map[*model.Item]bool{items[0]: true})
+	enableMocks()
+	defer disableMocks()
+	setMock("npm", []string{"outdated", "-g", "--json", "@github/copilot"}, "{}", nil)
+	items[0] = copilotInfoItem()
+	items[2].Name = "Agy"
+	resolveAgentFreshness(t.Context(), items, agentCatalog(), map[string]string{"@github/copilot": "1.0.90"})
 	if items[0].Status != model.StatusOK {
 		t.Fatalf("managed fresh agent must be OK: %+v", items[0])
 	}
@@ -346,7 +351,8 @@ func TestResolveRegistryLatestFrom_SkipsNpmManaged(t *testing.T) {
 	defer disableMocks()
 
 	items := []*model.Item{{Name: "Copilot CLI", Category: model.CatAgent, Status: model.StatusInfo, PackageID: "@github/copilot", CurrentVer: "1.0.90"}}
-	resolveRegistryLatestFrom(context.Background(), items, agentCatalog(), map[*model.Item]bool{items[0]: true})
+	items[0].AgentInstall.Method = model.AgentInstallNpmActive
+	resolveRegistryLatestFrom(context.Background(), items, agentCatalog(), map[string]string{"@github/copilot": "1.0.90"})
 	if items[0].Status != model.StatusInfo {
 		t.Fatalf("npm-managed agent must be skipped by the registry gate: %+v", items[0])
 	}

@@ -201,6 +201,10 @@ func executePreparedAgents(ctx context.Context, items []*model.Item, plans []Com
 			results[i] = manualAgentResult(item, plan.Manual)
 			continue
 		}
+		if reason := agentDispatchRefusal(ctx, item, plan); reason != "" {
+			results[i] = manualAgentResult(item, reason)
+			continue
+		}
 		result := runAgentPlan(ctx, item, plan, opts)
 		updateCmd := append([]string{plan.Name}, plan.Args...)
 		switch item.Name {

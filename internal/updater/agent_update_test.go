@@ -45,7 +45,6 @@ func TestUpdateAgent_defaultManualNote(t *testing.T) {
 
 // Crush's agent update targets the npm prefix that owns the PATH binary.
 func TestUpdateAgent_crushPrefixAware(t *testing.T) {
-	withCrushBinary(t, "/usr/local/bin/crush", "/home/u/.npm-global/lib/node_modules/@charmland/crush/run-crush.js")
 	prevRun := runUpdateCmd
 	t.Cleanup(func() { runUpdateCmd = prevRun })
 	var got []string
@@ -54,6 +53,7 @@ func TestUpdateAgent_crushPrefixAware(t *testing.T) {
 		return "added 1 package", "", nil
 	}
 	it := &model.Item{Name: "Crush", Category: model.CatAgent, Status: model.StatusOutdated, CurrentVer: "0.86.0"}
+	scannedAgent(t, it, "/home/u/.npm-global")
 	res := updateAgent(context.Background(), it, SilentOptions())
 	if !res.Success {
 		t.Fatalf("crush update failed: %+v", res)

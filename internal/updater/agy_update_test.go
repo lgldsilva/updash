@@ -24,6 +24,7 @@ func TestUpdateAgent_AgyUsesGuardedCommand(t *testing.T) {
 	}
 
 	it := &model.Item{Name: "Agy", Category: model.CatAgent, Status: model.StatusInfo, CurrentVer: "1.2.16"}
+	scannedAgent(t, it, "")
 	res := updateAgent(context.Background(), it, SilentOptions())
 	if !res.Success || !hadDeadline {
 		t.Fatalf("success=%v deadline=%v err=%q", res.Success, hadDeadline, res.Error)
@@ -46,6 +47,7 @@ func TestUpdateAgent_AgySuccessfulInstall(t *testing.T) {
 		return "✓ Update successful!", "", nil
 	}
 	it := &model.Item{Name: "Agy", Category: model.CatAgent, Status: model.StatusInfo, CurrentVer: "1.2.13"}
+	scannedAgent(t, it, "")
 	res := updateAgent(context.Background(), it, SilentOptions())
 	if !res.Success || !strings.Contains(res.Output, "agy update: "+scanner.AgyUpdateUpdated) {
 		t.Fatalf("%+v", res)
@@ -59,6 +61,7 @@ func TestUpdateAgent_AgyUnknownZeroExitStillSucceeds(t *testing.T) {
 		return "⟳ Downloading update...", "", nil
 	}
 	it := &model.Item{Name: "Agy", Category: model.CatAgent, Status: model.StatusInfo, CurrentVer: "1.2.16"}
+	scannedAgent(t, it, "")
 	res := updateAgent(context.Background(), it, SilentOptions())
 	if !res.Success || res.Output != "⟳ Downloading update..." {
 		t.Fatalf("unrecognized zero exit must stay success without a fake label: %+v", res)
@@ -72,6 +75,7 @@ func TestUpdateAgent_AgyNonZeroIsFailure(t *testing.T) {
 		return "", "boom", errors.New("exit status 1")
 	}
 	it := &model.Item{Name: "Agy", Category: model.CatAgent, Status: model.StatusInfo, CurrentVer: "1.2.16"}
+	scannedAgent(t, it, "")
 	res := updateAgent(context.Background(), it, SilentOptions())
 	if res.Success || it.Status != model.StatusError {
 		t.Fatalf("non-zero agy update must fail: %+v status=%v", res, it.Status)

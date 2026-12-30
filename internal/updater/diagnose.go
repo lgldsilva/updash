@@ -56,6 +56,11 @@ func resultTexts(result *Result) (errMsg, out string) {
 // agents) and on the result when a later run discovered it (npm vs cask).
 // A rescan allocates a fresh Item, so the result has to carry the note too.
 func manualOnlyReason(item *model.Item, errMsg string) (string, bool) {
+	if item.Category == model.CatAgent {
+		if reason := scanner.AgentKeepPolicy(item.Name); reason != "" {
+			return reason, true
+		}
+	}
 	if item.KeepPolicy != "" && isManualOnlyNote(item.KeepPolicy) {
 		return item.KeepPolicy, true
 	}
@@ -145,47 +150,15 @@ func SuggestCommand(item *model.Item) string {
 	case model.CatOpenCodePlugins:
 		return "npm update --prefix ~/.config/opencode"
 	case model.CatAgent:
-		return suggestAgentCommand(item.Name)
-	default:
-		return ""
-	}
-}
-
-func suggestAgentCommand(name string) string {
-	if name != agentCrush {
-		if cmd := scanner.AgentUpdateCommand(name); len(cmd) > 0 {
-			return strings.Join(cmd, " ")
+		if _, ok := scanner.AgentNpmInstallTarget(item.Name); ok {
+			plan := agentItemPlan(item)
+			if plan.Scope == CommandScopeManual {
+				return plan.Manual
+			}
+			return plan.Name + " " + strings.Join(plan.Args, " ")
 		}
-	}
-	switch {
-	case strings.Contains(name, "Claude"):
-		return "claude update"
-	case strings.Contains(name, "OpenCode"):
-		return "opencode upgrade"
-	case strings.Contains(name, "Grok"):
-		return "grok update"
-	case strings.Contains(name, "Gemini"):
-		return "gemini update"
-	case strings.Contains(name, "Codex"):
-		return "npm install -g --allow-scripts=@openai/codex @openai/codex@latest"
-	case strings.Contains(name, "MimoCode"):
-		return "mimo upgrade"
-	case strings.Contains(name, "Crush"):
-		return suggestCrushCommand()
-	case strings.Contains(name, "Copilot"):
-		return "npm install -g --allow-scripts=@github/copilot @github/copilot@latest"
+		return strings.Join(scanner.AgentUpdateCommand(item.Name), " ")
 	default:
 		return ""
 	}
-}
-
-// suggestCrushCommand repeats the prefix-aware plan. A layout that is not
-// npm-managed stays on the manual note instead of an unscoped npm install,
-// which would create a second copy in the ambient prefix.
-func suggestCrushCommand() string {
-	plan := crushUpgradePlan()
-	if plan.Scope != CommandScopeExact {
-		return plan.Manual
-	}
-	return strings.TrimSpace(plan.Name + " " + strings.Join(plan.Args, " "))
 }

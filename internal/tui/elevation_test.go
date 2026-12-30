@@ -1,12 +1,17 @@
 package tui
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/lgldsilva/updash/internal/elevate"
 	"github.com/lgldsilva/updash/internal/model"
+	"github.com/lgldsilva/updash/internal/scanner"
 	"github.com/lgldsilva/updash/internal/updater"
 )
 
@@ -166,3 +171,91 @@ func TestCancelPassword_UnblocksWaitingWorkerWithNil(t *testing.T) {
 type errTest string
 
 func (e errTest) Error() string { return string(e) }
+
+func TestMixedAgentsDeferElevationToWorker(t *testing.T) {
+	t.Run("apt and mixed agents", func(t *testing.T) { checkDeferredAgentElevation(t, true) })
+	t.Run("apt and Agy", func(t *testing.T) { checkDeferredAgentElevation(t, false) })
+}
+
+func checkDeferredAgentElevation(t *testing.T, mixed bool) {
+	prev := seams.PlansRequireElevation
+	seams.PlansRequireElevation = updater.PlansRequireElevation
+	t.Cleanup(func() { seams.PlansRequireElevation = prev })
+	group := &preparedUpdateGroup{category: model.CatAgent, batch: elevBatchStub{cat: model.CatAgent,
+		items: []*model.Item{{Name: "Codex"}, {Name: "Agy"}},
+		plans: []updater.CommandPlan{{Name: "npm", Elevated: true, Scope: updater.CommandScopeExact}, {Name: "agy", Scope: updater.CommandScopeExact}}}}
+	if !mixed {
+		group.batch = elevBatchStub{cat: model.CatAgent, items: group.batch.Items()[1:], plans: group.batch.Plans()[1:]}
+	}
+	s := NewWithVersion("", "")
+	apt := &preparedUpdateGroup{category: model.CatApt, batch: elevBatchStub{cat: model.CatApt,
+		plans: []updater.CommandPlan{{Name: "apt", Elevated: true}}}}
+	s.PendingUpdateBatches = []*preparedUpdateGroup{apt, group}
+	s.PendingUpdateItems = group.batch.Items()
+	s.PendingUpdateRequiresElevation = preparedGroupsRequireElevation(s.PendingUpdateBatches)
+	started := false
+	s.ConfirmCmd = func(Sender) tea.Cmd { started = true; return nil }
+	if !s.needsElevationPrompt() {
+		t.Fatal("passwordless check must still run")
+	}
+	s.HandlePasswordless(false, nil)
+	if !started || s.ShowPassword {
+		t.Fatal("cancelling preflight would discard Agy")
+	}
+	s.Updating = true
+	for _, prompt := range []string{"apt", "agents"} {
+		s.ShowPassword = true
+		wait := make(chan *elevate.Session, 1)
+		s.ElevWait = wait
+		s.HandleAction(s.HandleKey("esc"))
+		if !s.Updating || len(wait) != 1 || <-wait != nil {
+			t.Fatalf("declining %s password cancelled Agy", prompt)
+		}
+	}
+}
+
+func TestDeniedAgentGroupStillDispatchesPlainWork(t *testing.T) {
+	prev := seams
+	t.Cleanup(func() { seams = prev })
+	seams.PlansRequireElevation = updater.PlansRequireElevation
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix launcher")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte("#!/bin/sh\nexit 9\n"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	agy := &model.Item{Name: "Agy", Category: model.CatAgent, Status: model.StatusInfo}
+	agy.AgentInstall = scanner.AgentInstallOf(agy)
+	held := &model.Item{Name: "Grok", Category: model.CatAgent, Status: model.StatusHeld}
+	batch, err := updater.PrepareUpdateBatch(t.Context(), model.CatAgent, []*model.Item{held, agy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seams.ExecutePreparedBatch = func(_ context.Context, b preparedUpdateBatch, _ updater.Options) []*updater.Result {
+		if updater.PlansRequireElevation(b.Plans()) || len(b.Items()) != 1 || b.Items()[0] != agy || b.Plans()[0].Name != "agy" {
+			t.Fatalf("unsafe batch %+v", b.Plans())
+		}
+		return []*updater.Result{{Item: agy, Success: true}}
+	}
+	group := &preparedUpdateGroup{category: model.CatAgent, batch: batch}
+	results := resultsAfterElevationDenied(workerEnv{ctx: t.Context()}, group, errTest("sudo denied"), nil)
+	if len(results) != 1 || !results[0].Success {
+		t.Fatalf("worker dropped user plan: %+v", results)
+	}
+}
+
+func TestPasswordEscapeKeepsAgentWorkerAlive(t *testing.T) {
+	s := NewWithVersion("", "")
+	s.Updating = true
+	s.ShowPassword = true
+	s.mixedAgentUpdate = true
+	wait := make(chan *elevate.Session, 1)
+	s.ElevWait = wait
+	before := s.Ctx
+	s.HandleAction(s.HandleKey("esc"))
+	if !s.Updating || before.Err() != nil || s.ShowPassword || len(wait) != 1 || <-wait != nil {
+		t.Fatal("password refusal cancelled the entire worker")
+	}
+}

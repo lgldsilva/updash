@@ -31,7 +31,6 @@ type OpenCodeInstallInfo struct {
 	Method       string
 	BinPath      string
 	SystemPrefix bool
-	NpmPrefix    string
 	// SystemPackage is the distro package that owns the binary ("" when none).
 	// A binary owned by pacman/apt/rpm must be updated by that package manager;
 	// writing over it with npm would corrupt the package database.
@@ -60,9 +59,8 @@ func OpenCodeInstall() OpenCodeInstallInfo {
 		path = resolved
 	}
 	info := OpenCodeInstallInfo{
-		Method:    ClassifyOpenCodePath(path),
-		BinPath:   path,
-		NpmPrefix: NpmPrefixForPath(path),
+		Method:  ClassifyOpenCodePath(path),
+		BinPath: path,
 	}
 	info.SystemPrefix = !openCodeDirWritable(filepath.Dir(path))
 	if info.SystemPrefix {
@@ -91,35 +89,6 @@ func ClassifyOpenCodePath(path string) string {
 	default:
 		return OpenCodeMethodUnknown
 	}
-}
-
-// NpmPrefixForPath derives the npm --prefix that owns a path inside a global
-// node_modules tree ("" when the path is not npm-managed). Deriving it from the
-// binary keeps an elevated `npm install -g` writing where the current copy
-// already lives, instead of wherever root's own npm config happens to point.
-//
-// Unix layout: <prefix>/lib/node_modules/<pkg>/…
-// Windows layout: <prefix>/node_modules/<pkg>/…
-func NpmPrefixForPath(path string) string {
-	parts := strings.Split(filepath.ToSlash(path), "/")
-	idx := -1
-	for i, part := range parts {
-		if strings.EqualFold(part, "node_modules") {
-			idx = i
-			break
-		}
-	}
-	if idx <= 0 {
-		return ""
-	}
-	if idx >= 2 && strings.EqualFold(parts[idx-1], "lib") {
-		idx--
-	}
-	prefix := strings.Join(parts[:idx], "/")
-	if prefix == "" {
-		return "/"
-	}
-	return filepath.FromSlash(prefix)
 }
 
 // dirWritable reports whether the current user can create files in dir.

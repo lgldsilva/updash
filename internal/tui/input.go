@@ -145,7 +145,13 @@ func (s *State) handlePasswordKey(key string) KeyAction {
 	case "enter":
 		return KeyPasswordSubmit
 	case "esc":
+		// An earlier group may ask for sudo before a mixed agent batch.
+		// Decline that prompt without cancelling the worker.
+		partial := s.Updating && s.mixedAgentUpdate && s.ElevWait != nil
 		s.CancelPassword()
+		if partial {
+			return KeyNone
+		}
 		return KeyCancel
 	case "backspace":
 		if len(s.PasswordInput) > 0 {

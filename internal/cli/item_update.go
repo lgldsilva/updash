@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/lgldsilva/updash/internal/model"
@@ -23,7 +24,7 @@ const itemOnlySelection = string(model.CatAgent)
 func runItemUpdate(ctx context.Context, cfg Config, plat model.PlatformInfo) (int, int, error) {
 	name, err := scanner.ResolveAgentName(cfg.Item)
 	if err != nil {
-		return 0, 0, &ExitError{Code: 2, Err: fmt.Errorf("%w: %q — accepted names: %s", err, cfg.Item, joinNames(scanner.AgentCatalogNames()))}
+		return 0, 0, &ExitError{Code: 2, Err: fmt.Errorf("%w: %q — accepted names: %s", err, cfg.Item, strings.Join(scanner.AgentCatalogNames(), ", "))}
 	}
 	sel, err := resolvePhase(plat, scanner.ScopeUpdate, itemOnlySelection)
 	if err != nil {
@@ -41,9 +42,8 @@ func runItemUpdate(ctx context.Context, cfg Config, plat model.PlatformInfo) (in
 		return 0, 0, &ExitError{Code: 2, Err: fmt.Errorf("%s is not installed (not found on PATH) — nothing executed", name)}
 	}
 	// A manual agent is never an error: reported with its policy, like a batch.
-	targets, manualOnly := partitionUpdatable([]*model.Item{item})
-	if len(targets) == 0 {
-		fmt.Printf("ℹ %s requires a manual update — %s\n", item.Name, manualOnly[0].KeepPolicy)
+	if policy := scanner.AgentKeepPolicy(item.Name); policy != "" {
+		fmt.Printf("ℹ %s requires a manual update — %s\n", item.Name, policy)
 		return 0, 0, nil
 	}
 	if reason := itemRefusal(item); reason != "" {
@@ -76,44 +76,24 @@ func runItemUpdate(ctx context.Context, cfg Config, plat model.PlatformInfo) (in
 	fmt.Printf("\n📦 Updating %s...\n", item.Name)
 	start := time.Now()
 	batches := map[model.Category]*updater.PreparedUpdateBatch{model.CatAgent: batch}
-	ok, fail, skipped, results := runUpdateBatches(ctx, plat, updates, targets, batches, opts, cfg)
+	ok, fail, skipped, results := runUpdateBatches(ctx, plat, updates, []*model.Item{item}, batches, opts, cfg)
 	fmt.Printf("\n⏱ update %s — %d ok, %d skipped, %d failed\n",
 		time.Since(start).Round(time.Second), ok, skipped, fail)
+	if skipped != 0 {
+		return ok, fail, &ExitError{Code: 2, Err: fmt.Errorf("%s: update skipped", name)}
+	}
 	return verifyUpdateResults(ctx, pass, results, ok, fail, skipped, 0)
-}
-
-func joinNames(names []string) string {
-	out := ""
-	for i, n := range names {
-		if i > 0 {
-			out += ", "
-		}
-		out += n
-	}
-	return out
-}
-
-// reportVanishedItem closes a --item run whose agent no longer appears in the
-// rescan. The execution tally is printed, no verification is claimed, and
-// the outcome is exit 2 (inconclusive) — marked as a failure too when the
-// update command itself failed, so nothing downstream may continue as if
-// the partial result were harmless.
-func reportVanishedItem(name string, ok, fail, skipped int) (int, int, error) {
-	fmt.Printf("\n⚠ %s: no longer reported by the agent scan after the update — cannot verify\n", name)
-	printVerifyHeader(ok, fail, skipped, 0)
-	err := fmt.Errorf("%s: no longer reported by the agent scan after the update — cannot verify", name)
-	if fail > 0 {
-		err = fmt.Errorf("%d update(s) failed; %w", fail, err)
-	}
-	return ok, fail, &ExitError{Code: 2, Failed: fail > 0, Err: err}
 }
 
 // agentItemRow returns the named agent's row, or nil when the scan did not
 // produce one (the agent is not installed).
 func agentItemRow(summaries []*model.SourceSummary, name string) *model.Item {
 	for _, s := range summaries {
+		if s == nil {
+			continue
+		}
 		for _, it := range s.Items {
-			if it != nil && it.Name == name {
+			if it != nil && it.Category == model.CatAgent && it.Name == name {
 				return it
 			}
 		}

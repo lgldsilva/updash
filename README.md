@@ -168,7 +168,8 @@ updash --only nope        # exit 2: invalid or unavailable --only category
 `--item` narrows `--update` to **one AI agent** — the copy that actually runs.
 It is validated before anything is scanned or executed, and it is exclusive
 to a plain `--update`: combined with `--only`, `--clean`/`--all`, `--check`,
-`--upgrade` or `--json`, or given to the TUI, the invocation exits `2`.
+`--upgrade` or `--json`, or given to the TUI, the invocation exits `2`. Mode order makes no difference. A repeated
+`--item` or an option in place of its value also exits `2`.
 
 ```sh
 updash --update --item codex --dry-run   # show the exact command, run nothing
@@ -195,9 +196,22 @@ What the run does:
    copy, or `its own updater (<command>)`). An npm-managed agent is updated
    **inside the prefix that owns the copy on `PATH`**, never by installing a
    second copy elsewhere. `--dry-run` prints that exact command.
-3. Executes once and verifies that row again (`🔍 Verifying…`). If the agent is
-   gone from that rescan (a failed install may have removed it), the run prints
-   what ran, claims no verification and exits `2`.
+3. Rechecks the launcher before execution and scans again afterwards. A
+   missing or changed installation, or an inconclusive result, exits `2`
+   without a verification claim. A still-outdated agent exits `1` even
+   without `--strict`. Agy has no freshness channel. A successful
+   `agy update` exits `0` without claiming the version was verified.
+
+The same installation checks apply to agent batches in the TUI, `--update`
+and `--all`. Global npm updates require the expected name in `package.json`
+and a matching Unix `<prefix>/lib/node_modules/<package>/` target or Windows
+`<prefix>\<agent>.cmd` shim pointing into `<prefix>\node_modules\<package>`.
+Local projects, Bun, pnpm, Volta and ambiguous launchers are skipped with a
+reason. For both OpenCode majors, the curl installer is only used for the
+current user's `~/.opencode/bin/opencode` launcher.
+If the active npm inventory cannot confirm the installed version,
+the scanner checks the registry. Declining elevation or using
+`--skip-password` without sudo still lets user-owned agent plans run.
 
 **Refusals — exit `2`, nothing executed:** an unknown name; an agent that is
 not installed (no `PATH` entry: `Codex is not installed (not found on PATH)`);

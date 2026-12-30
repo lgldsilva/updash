@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -25,6 +26,9 @@ func npmLinkedBinary(t *testing.T, prefix, pkg, name string) string {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(target, []byte("#!/bin/sh\necho 1.2.0\n"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prefix, "lib/node_modules", pkg, "package.json"), []byte(`{"name":"`+pkg+`"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	binDir := filepath.Join(prefix, "bin")
@@ -113,8 +117,8 @@ func TestAgentScan_legacyPrefixCopyIsJudgedByRegistry(t *testing.T) {
 	if it.Status != model.StatusOutdated || it.CurrentVer != "1.2.0" || it.AvailableVer != "1.3.0" {
 		t.Fatalf("the active-prefix copy must not vouch for the stale PATH copy: %+v", it)
 	}
-	if !sameDir(it.Prefix, legacy) {
-		t.Fatalf("Prefix = %q, want the legacy prefix %q", it.Prefix, legacy)
+	if !sameDir(it.AgentInstall.Prefix, legacy) {
+		t.Fatalf("Prefix = %q, want the legacy prefix %q", it.AgentInstall.Prefix, legacy)
 	}
 	if !containsCall(*calls, "npm view @openai/codex version") {
 		t.Fatalf("registry was not consulted:\n%s", strings.Join(*calls, "\n"))
@@ -137,11 +141,11 @@ func TestAgentScan_nonNpmBinaryIsJudgedByRegistry(t *testing.T) {
 	setMock(binNpm, []string{"view", "@openai/codex", "version"}, "1.3.0\n", nil)
 
 	it := codexScanItem(t, model.PlatformInfo{HasNpm: true})
-	if it.Status != model.StatusOutdated || it.AvailableVer != "1.3.0" {
+	if it.Status != model.StatusUnverified || it.AvailableVer != "1.3.0" || !strings.Contains(it.Error, "not managed by npm") {
 		t.Fatalf("a non-npm copy must be judged by the registry: %+v", it)
 	}
-	if it.Prefix != "" {
-		t.Fatalf("a non-npm binary has no prefix to record: %q", it.Prefix)
+	if it.AgentInstall.Prefix != "" {
+		t.Fatalf("a non-npm binary has no prefix to record: %q", it.AgentInstall.Prefix)
 	}
 	if containsCall(*calls, "npm config get prefix") {
 		t.Fatalf("no binary is npm-managed: the active prefix must not be probed:\n%s", strings.Join(*calls, "\n"))
@@ -150,7 +154,7 @@ func TestAgentScan_nonNpmBinaryIsJudgedByRegistry(t *testing.T) {
 
 // Regression: the copy in the active prefix keeps the cheap path — npm's
 // silence after a successful `npm outdated` is the evidence, the registry is
-// not asked, and no prefix is recorded.
+// not asked, and the owning prefix is retained for execution.
 func TestAgentScan_activePrefixNpmCopyTrustedByNpmSilence(t *testing.T) {
 	enableMocks()
 	defer disableMocks()
@@ -166,7 +170,7 @@ func TestAgentScan_activePrefixNpmCopyTrustedByNpmSilence(t *testing.T) {
 	setMock(binNpm, []string{"config", "get", "prefix"}, active+"\n", nil)
 
 	it := codexScanItem(t, model.PlatformInfo{HasNpm: true})
-	if it.Status != model.StatusOK || it.Prefix != "" {
+	if it.Status != model.StatusOK || it.AgentInstall.Method != model.AgentInstallNpmActive || !sameDir(it.AgentInstall.Prefix, active) {
 		t.Fatalf("active-prefix copy must be fresh from npm's own verdict: %+v", it)
 	}
 	if containsCall(*calls, "npm view") {
@@ -206,77 +210,27 @@ func containsCall(calls []string, fragment string) bool {
 }
 
 func TestIdentifyAgentInstall(t *testing.T) {
-	legacy := t.TempDir()
-	codex := npmLinkedBinary(t, legacy, "@openai/codex", "codex")
-	plain := plainBinary(t, filepath.Join(t.TempDir(), "bin"), "codex")
-	other := realDir(t, t.TempDir())
-	// Windows-style layout: the package sits directly under <prefix>/node_modules.
-	winish := filepath.Join(other, "node_modules", "@openai", "codex", "bin", "codex.js")
-
-	cases := []struct {
-		name   string
-		path   string
-		active string
-		want   AgentInstallMethod
-		prefix string
-	}{
-		{name: "no path", path: "", active: legacy, want: AgentInstallUnknown, prefix: ""},
-		{name: "standalone binary", path: plain, active: legacy, want: AgentInstallOther, prefix: ""},
-		{name: "active npm prefix", path: codex, active: legacy, want: AgentInstallNpmActive, prefix: realDir(t, legacy)},
-		{name: "other npm prefix", path: codex, active: other, want: AgentInstallNpmOther, prefix: realDir(t, legacy)},
-		{name: "active prefix unknown", path: codex, active: "", want: AgentInstallNpmOther, prefix: realDir(t, legacy)},
-		{name: "node_modules without lib", path: winish, active: "", want: AgentInstallNpmOther, prefix: other},
+	prefix := t.TempDir()
+	path := npmLinkedBinary(t, prefix, "@openai/codex", "codex")
+	t.Setenv("PATH", filepath.Dir(path))
+	it := &model.Item{Name: "Codex", PackageID: "@openai/codex"}
+	inst := AgentInstallOf(it)
+	if inst.Method != model.AgentInstallNpmOther || inst.BinPath != path || inst.Resolved == path || !sameDir(inst.Prefix, prefix) {
+		t.Fatalf("npm link: %+v", inst)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := IdentifyAgentInstall(tc.path, tc.active)
-			if got.Method != tc.want || got.Prefix != tc.prefix || got.BinPath != tc.path {
-				t.Fatalf("IdentifyAgentInstall(%q, %q) = %+v, want method %v prefix %q", tc.path, tc.active, got, tc.want, tc.prefix)
-			}
-			if tc.path != "" && got.Resolved == "" {
-				t.Fatalf("resolved path missing: %+v", got)
-			}
-		})
+	it.PackageID = "@other/codex"
+	if got := AgentInstallOf(it); got.Method != model.AgentInstallOther || got.Prefix != "" {
+		t.Fatalf("wrong package: %+v", got)
 	}
-	if got := IdentifyAgentInstall(codex, realDir(t, legacy)); got.Resolved == codex {
-		t.Fatalf("symlink must be resolved to the package file: %+v", got)
+	if got := AgentInstallOf(&model.Item{Name: "Grok"}); got.Method != model.AgentInstallUnknown {
+		t.Fatalf("missing: %+v", got)
 	}
-}
-
-func TestAgentInstallOf(t *testing.T) {
-	legacy := t.TempDir()
-	codex := npmLinkedBinary(t, legacy, "@openai/codex", "codex")
-	t.Setenv("PATH", filepath.Dir(codex))
-
-	got := AgentInstallOf("Codex", filepath.Join(t.TempDir(), "active"))
-	if got.Method != AgentInstallNpmOther || !sameDir(got.Prefix, legacy) {
-		t.Fatalf("AgentInstallOf(Codex) = %+v, want the legacy npm prefix", got)
+	if err := os.Remove(filepath.Join(prefix, "lib/node_modules/@openai/codex/package.json")); err != nil {
+		t.Fatal(err)
 	}
-	if got := AgentInstallOf("no-such-agent", ""); got.Method != AgentInstallUnknown || got.BinPath != "" {
-		t.Fatalf("unknown agent must be unknown: %+v", got)
-	}
-	if got := AgentInstallOf("Grok", ""); got.Method != AgentInstallUnknown {
-		t.Fatalf("agent without a PATH entry must be unknown: %+v", got)
-	}
-}
-
-func TestNpmTrustedAgentItems_NoNpmBinaryMeansNoActivePrefixProbe(t *testing.T) {
-	enableMocks()
-	defer disableMocks()
-	calls := recordingExec(t)
-	plain := plainBinary(t, filepath.Join(t.TempDir(), "bin"), "codex")
-	items := []*model.Item{
-		nil,
-		{Name: "Codex", Category: model.CatAgent, PackageID: "@openai/codex"},
-		{Name: "Grok", Category: model.CatAgent},
-		{Name: "Codex", Category: model.CatAgent, PackageID: "@openai/codex"},
-	}
-	trusted := npmTrustedAgentItems(context.Background(), items, map[string]string{"Codex": plain})
-	if len(trusted) != 0 || items[1].Prefix != "" || items[3].Prefix != "" {
-		t.Fatalf("nothing may be trusted or annotated: %v %+v", trusted, items[1])
-	}
-	if len(*calls) != 0 {
-		t.Fatalf("no probe may run without an npm-managed binary: %v", *calls)
+	it.PackageID = "@openai/codex"
+	if got := AgentInstallOf(it); got.Prefix != "" {
+		t.Fatalf("missing manifest: %+v", got)
 	}
 }
 
@@ -329,5 +283,145 @@ func TestAgentNpmInstallTarget(t *testing.T) {
 	}
 	if AgentBinary("Codex") != "codex" || AgentBinary("no-such") != "" {
 		t.Fatal("AgentBinary must map catalog name to binary")
+	}
+}
+
+func TestAgentScanInventoryMissingUsesRegistry(t *testing.T) {
+	enableMocks()
+	defer disableMocks()
+	active := t.TempDir()
+	t.Setenv("PATH", filepath.Dir(npmLinkedBinary(t, active, "@openai/codex", "codex")))
+	setMock("codex", []string{flagVersion}, "1.2.0", nil)
+	setMock("npm", []string{"config", "get", "prefix"}, active, nil)
+	setMock("npm", []string{"ls", "-g", "--json", "--depth=0"}, "", errors.New("unavailable"))
+	setMock("npm", []string{"view", "@openai/codex", "version"}, "1.3.0", nil)
+	if it := codexScanItem(t, model.PlatformInfo{HasNpm: true}); it.Status != model.StatusOutdated || it.AvailableVer != "1.3.0" {
+		t.Fatalf("missing fallback: %+v", it)
+	}
+}
+
+func TestAgentInstallRejectsForeignLayouts(t *testing.T) {
+	for _, dir := range []string{"project/node_modules", ".bun/install/global/node_modules", "pnpm/global/lib/node_modules", ".volta/tools/lib/node_modules", "lib/node_modules"} {
+		path := plainBinary(t, filepath.Join(t.TempDir(), dir, "@openai", "codex", "bin"), "codex")
+		manifest := filepath.Join(filepath.Dir(filepath.Dir(path)), "package.json")
+		name := "@openai/codex"
+		if dir == "lib/node_modules" {
+			name = "other"
+		}
+		if err := os.WriteFile(manifest, []byte(`{"name":"`+name+`"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := IdentifyAgentInstall(&model.Item{Name: "Codex", PackageID: "@openai/codex"}, path); got.Prefix != "" {
+			t.Errorf("unsafe %s: %+v", dir, got)
+		}
+	}
+}
+
+func TestWindowsNpmLauncher(t *testing.T) {
+	old := runtimeGOOS
+	runtimeGOOS = "windows"
+	t.Cleanup(func() { runtimeGOOS = old })
+	prefix := realDir(t, t.TempDir())
+	path := filepath.Join(prefix, "codex.cmd")
+	pkg := filepath.Join(prefix, "node_modules", "@openai", "codex")
+	if err := os.MkdirAll(filepath.Join(pkg, "bin"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	write := func(file, body string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(path, `@"%dp0%\node.exe" "%dp0%\node_modules\@openai\codex\bin\codex.js" %*`)
+	write(filepath.Join(pkg, "bin", "codex.js"), "// stub")
+	write(filepath.Join(pkg, "package.json"), `{"name":"@openai/codex"}`)
+	if got := IdentifyAgentInstall(&model.Item{Name: "Codex", PackageID: "@openai/codex"}, path); got.Prefix != prefix {
+		t.Fatalf("npm .cmd not recognized: %+v", got)
+	}
+	write(path, `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\@openai\codex\bin\codex.js" %*`+"\r\n")
+	if got, _ := windowsNpmPrefix(path, "@openai/codex"); got != prefix {
+		t.Fatalf("npm cmd-shim prefix = %q", got)
+	}
+	item := &model.Item{Name: "Codex", PackageID: "@openai/codex"}
+	before := IdentifyAgentInstall(item, path)
+	write(filepath.Join(pkg, "bin", "other.js"), "// second target")
+	write(path, `@"%dp0%\node.exe" "%dp0%\node_modules\@openai\codex\bin\other.js" %*`)
+	if SameAgentInstall(before, IdentifyAgentInstall(item, path)) {
+		t.Error("changed .cmd target considered the original launch script")
+	}
+	nested := filepath.Join(pkg, "node_modules", "other")
+	if err := os.MkdirAll(nested, 0750); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(nested, "bin.js"), "// nested dependency")
+	for _, body := range []string{
+		`@"%dp0%\node.exe" "%dp0%\node_modules\@openai\codex\node_modules\other\bin.js" %*`,
+		`@"other.exe" %*`,
+		`REM "%dp0%\node_modules\@openai\codex\bin\codex.js"
+ @"other.exe" %*`,
+		`@"%dp0%\node.exe" "%dp0%\node_modules\@openai\codex\bin" %*`,
+	} {
+		write(path, body)
+		if got := IdentifyAgentInstall(&model.Item{Name: "Codex", PackageID: "@openai/codex"}, path); got.Prefix != "" {
+			t.Errorf("unrelated launcher accepted: %+v", got)
+		}
+	}
+}
+
+func TestAgentVersionRequiresReadableVersion(t *testing.T) {
+	enableMocks()
+	defer disableMocks()
+	def, _ := lookupAgentDef("Codex")
+	for _, tc := range []struct {
+		out string
+		err error
+		ok  bool
+	}{
+		{"", &exec.ExitError{Stderr: []byte("native binary not installed")}, false},
+		{"unavailable", nil, false},
+		{"", &exec.ExitError{Stderr: []byte("codex 1.2.3")}, true},
+	} {
+		setMock("codex", []string{flagVersion}, tc.out, tc.err)
+		it := probeAgentItem(t.Context(), model.PlatformInfo{}, def)
+		ApplyAgentOutdated(it, "1.3.0")
+		if (it.Status == model.StatusOutdated) != tc.ok {
+			t.Errorf("bad version accepted or valid version refused: %+v", it)
+		}
+	}
+}
+
+func TestNpmErrorCannotConfirmAgent(t *testing.T) {
+	enableMocks()
+	defer disableMocks()
+	exit1 := exitStatusErr(t, "1")
+	for _, tc := range []struct {
+		body string
+		err  error
+	}{
+		{`{"error":{"code":"EAI_AGAIN"}}`, nil}, {"null", nil}, {"{}", exit1},
+		{`{"@github/copilot":{"latest":"unknown"}}`, exit1},
+		{`{"@github/copilot":{"latest":"1.0.99"}}`, exitStatusErr(t, "2")},
+	} {
+		setMock("npm", []string{"outdated", "-g", "--json", "@github/copilot"}, tc.body, tc.err)
+		it := copilotInfoItem()
+		resolveAgentFreshness(t.Context(), []*model.Item{it}, agentCatalog(), map[string]string{it.PackageID: it.CurrentVer})
+		if it.Status != model.StatusUnverified {
+			t.Errorf("%s => %+v", tc.body, it)
+		}
+	}
+}
+
+func TestAgentScanUnavailableFreshnessExplained(t *testing.T) {
+	enableMocks()
+	defer disableMocks()
+	setMock("npm", []string{"view", "@openai/codex", "version"}, "", errors.New("no registry"))
+	t.Setenv("PATH", filepath.Dir(npmLinkedBinary(t, t.TempDir(), "@openai/codex", "codex")))
+	setMock("codex", []string{flagVersion}, "1.2.0", nil)
+	for _, available := range []bool{false, true} {
+		it := codexScanItem(t, model.PlatformInfo{HasNpm: available})
+		if it.Status != model.StatusUnverified || it.Error == "" {
+			t.Errorf("npm=%t: missing reason %+v", available, it)
+		}
 	}
 }

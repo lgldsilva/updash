@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/lgldsilva/updash/internal/model"
@@ -103,13 +104,21 @@ func TestResolveRegistryLatestFrom_OpenCodeV2IgnoresV1Package(t *testing.T) {
 	defer disableMocks()
 	setMock("npm", []string{"view", OpenCodePackageV2, "version"}, "2.0.30\n", nil)
 
-	it := &model.Item{
-		Name: "OpenCode", Category: model.CatAgent, Status: model.StatusInfo,
-		PackageID: OpenCodePackageV2, CurrentVer: "2.0.24",
+	prefix := realDir(t, t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", filepath.Dir(npmLinkedBinary(t, prefix, OpenCodePackageV2, binOpenCode)))
+	setMock(binOpenCode, []string{flagVersion}, "2.0.24", nil)
+	setMock(binNpm, []string{"config", "get", "prefix"}, prefix, nil)
+	setMock(binNpm, []string{"ls", "-g", "--json", "--depth=0"}, `{"dependencies":{"opencode-ai":{"version":"1.19.6"}}}`, nil)
+	calls := recordingExec(t)
+	items, err := (&AgentSource{}).Scan(t.Context(), model.PlatformInfo{HasNpm: true})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("agent scan = %v, %v", items, err)
 	}
-	resolveRegistryLatestFrom(context.Background(), []*model.Item{it}, agentCatalog(), nil)
-	if it.Status != model.StatusOutdated || it.AvailableVer != "2.0.30" {
-		t.Fatalf("v2 standalone must be flagged from @opencode/cli, got %+v", it)
+	it := items[0]
+	if it.AgentInstall.Method != model.AgentInstallNpmActive || it.PackageID != OpenCodePackageV2 ||
+		it.Status != model.StatusOutdated || it.AvailableVer != "2.0.30" || !containsCall(*calls, "npm view @opencode/cli version") {
+		t.Fatalf("v2 must be flagged from @opencode/cli, got %+v, calls %v", it, *calls)
 	}
 }
 
@@ -117,7 +126,7 @@ func TestApplyNpmOutdated_ExitOneWithJSONStillFlags(t *testing.T) {
 	enableMocks()
 	defer disableMocks()
 	setMock("npm", []string{"outdated", "-g", "--json", "@github/copilot"},
-		`{"@github/copilot":{"current":"1.0.90","latest":"1.0.91"}}`, errors.New("exit status 1"))
+		`{"@github/copilot":{"current":"1.0.90","latest":"1.0.91"}}`, exitStatusErr(t, "1"))
 
 	it := copilotInfoItem()
 	if err := applyNpmOutdatedToAgents(context.Background(), []*model.Item{it}, agentCatalog(), map[string]string{"@github/copilot": "1.0.90"}); err != nil {
@@ -148,7 +157,7 @@ func TestApplyNpmOutdated_FailureDoesNotMarkFresh(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected probe error")
 			}
-			markNpmManagedUnverified([]*model.Item{it}, installed, err, map[*model.Item]bool{it: true})
+			resolveAgentFreshness(t.Context(), []*model.Item{it}, agentCatalog(), installed)
 			if it.Status != model.StatusUnverified || it.Error == "" {
 				t.Fatalf("managed agent must stay unverified: %+v", it)
 			}
@@ -168,7 +177,7 @@ func TestApplyNpmOutdated_EmptySuccessMarksFresh(t *testing.T) {
 			if err := applyNpmOutdatedToAgents(context.Background(), []*model.Item{it}, agentCatalog(), installed); err != nil {
 				t.Fatal(err)
 			}
-			markNpmManagedFresh([]*model.Item{it}, installed, map[*model.Item]bool{it: true})
+			resolveAgentFreshness(t.Context(), []*model.Item{it}, agentCatalog(), installed)
 			if it.Status != model.StatusOK {
 				t.Fatalf("empty outdated payload must mark fresh: %+v", it)
 			}
@@ -177,7 +186,7 @@ func TestApplyNpmOutdated_EmptySuccessMarksFresh(t *testing.T) {
 }
 
 func copilotInfoItem() *model.Item {
-	return &model.Item{
+	return &model.Item{AgentInstall: model.AgentInstall{Method: model.AgentInstallNpmActive},
 		Name: "Copilot CLI", Category: model.CatAgent,
 		Status: model.StatusInfo, PackageID: "@github/copilot", CurrentVer: "1.0.90",
 	}
