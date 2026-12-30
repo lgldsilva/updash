@@ -307,8 +307,13 @@ func verifyUpdateResults(ctx context.Context, pass updatePass, results []*update
 	updates2, _, _ := scanPhase(ctx, pass.plat, pass.sel)
 	if pass.item != "" {
 		// --item verifies its own row only; another agent's probe result
-		// is neither a skipped problem nor a hidden failure of this run.
+		// is neither a skipped problem nor a hidden failure of this run. A row
+		// that vanished cannot be read as "nothing outdated": the update may
+		// have removed the very installation it was asked to renew.
 		updates2 = restrictToAgentItem(updates2, pass.item)
+		if updates2 == nil {
+			return reportVanishedItem(pass.item, ok, fail, skipped)
+		}
 	}
 	conclusive2, skipped2 := partitionConclusive(updates2)
 	skippedCount += printSkippedSources("verify", skipped2)

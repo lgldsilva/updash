@@ -352,6 +352,39 @@ func TestRunUpdate_Item_InstallFailureIsExit1(t *testing.T) {
 	}
 }
 
+func TestRunUpdate_Item_RowVanishingIsNotVerified(t *testing.T) {
+	restoreHooks(t)
+	writeItemFixture(t, false)
+	t.Setenv(itemInstallEnv, "1")
+	itemScan(t, []*model.Item{codexRow(model.StatusOutdated)}, []*model.Item{}) // gone after the failed install
+	withRealUpdater(t)
+
+	var runErr error
+	var fail int
+	code := 0
+	out := captureStdout(t, func() {
+		var ok int
+		ok, fail, runErr = RunUpdate(context.Background(), Config{Item: "codex"})
+		code = ExitCode(runErr)
+		if code == 2 && ok != 0 {
+			t.Fatal("a vanished row must not count as updated")
+		}
+	})
+	if code != 2 || fail != 1 || !strings.Contains(out, "Codex: no longer reported by the agent scan after the update — cannot verify") {
+		t.Fatalf("a vanished row is inconclusive, not verified: code = %d fail = %d\n%s", code, fail, out)
+	}
+	// The fixture path carries the test name, so match the headline, not the word.
+	if strings.Contains(out, "✓ Verified") || !strings.Contains(out, "✘ 1 failed") {
+		t.Fatalf("must report what ran without claiming verification:\n%s", out)
+	}
+	if runErr == nil || !strings.Contains(runErr.Error(), "1 update(s) failed; Codex: no longer reported") {
+		t.Fatalf("err = %v", runErr)
+	}
+	if !isFatalErr(runErr) {
+		t.Fatal("a failed update behind an inconclusive verification is fatal, not a harmless partial result")
+	}
+}
+
 func TestRunUpdate_Item_OtherAgentsProblemsDoNotLeak(t *testing.T) {
 	restoreHooks(t)
 	writeItemFixture(t, false)

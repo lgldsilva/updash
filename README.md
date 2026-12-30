@@ -195,7 +195,9 @@ What the run does:
    copy, or `its own updater (<command>)`). An npm-managed agent is updated
    **inside the prefix that owns the copy on `PATH`**, never by installing a
    second copy elsewhere. `--dry-run` prints that exact command.
-3. Executes once and verifies that row again (`🔍 Verifying…`).
+3. Executes once and verifies that row again (`🔍 Verifying…`). If the agent is
+   gone from that rescan (a failed install may have removed it), the run prints
+   what ran, claims no verification and exits `2`.
 
 **Refusals — exit `2`, nothing executed:** an unknown name; an agent that is
 not installed (no `PATH` entry: `Codex is not installed (not found on PATH)`);

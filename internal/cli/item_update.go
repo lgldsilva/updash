@@ -93,6 +93,21 @@ func joinNames(names []string) string {
 	return out
 }
 
+// reportVanishedItem closes a --item run whose agent no longer appears in the
+// rescan. The execution tally is printed, no verification is claimed, and
+// the outcome is exit 2 (inconclusive) — marked as a failure too when the
+// update command itself failed, so nothing downstream may continue as if
+// the partial result were harmless.
+func reportVanishedItem(name string, ok, fail, skipped int) (int, int, error) {
+	fmt.Printf("\n⚠ %s: no longer reported by the agent scan after the update — cannot verify\n", name)
+	printVerifyHeader(ok, fail, skipped, 0)
+	err := fmt.Errorf("%s: no longer reported by the agent scan after the update — cannot verify", name)
+	if fail > 0 {
+		err = fmt.Errorf("%d update(s) failed; %w", fail, err)
+	}
+	return ok, fail, &ExitError{Code: 2, Failed: fail > 0, Err: err}
+}
+
 // agentItemRow returns the named agent's row, or nil when the scan did not
 // produce one (the agent is not installed).
 func agentItemRow(summaries []*model.SourceSummary, name string) *model.Item {
