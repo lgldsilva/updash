@@ -133,3 +133,22 @@ func rescanCategory(ctx context.Context, plat model.PlatformInfo, program Sender
 		})
 	}
 }
+
+// retrySource runs on a worker. Several cache scanners share a category,
+// so a category rescan would also probe unrelated sources.
+func (env workerEnv) retrySource(source SourceIdentity) *model.SourceSummary {
+	var match scanner.Source
+	for _, src := range seams.EnabledSources(env.platform, scanner.IsCleanupCategory(source.Category)) {
+		if src.Category() != source.Category || src.Label() != source.Label {
+			continue
+		}
+		if match != nil {
+			return nil // no unique source
+		}
+		match = src
+	}
+	if match == nil || env.ctx.Err() != nil {
+		return nil
+	}
+	return seams.ScanSource(env.ctx, match, env.platform)
+}

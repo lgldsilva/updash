@@ -87,16 +87,19 @@ func (s *State) logCleanPlan(items []*model.Item) {
 // Those rows carry no action, so the reason must survive in the Logs tab.
 func (s *State) LogPreservedReasons() {
 	for _, sum := range s.CleanItems {
-		if sum == nil {
+		if sum != nil {
+			s.logPreservedItems(sum.Items)
+		}
+	}
+}
+
+func (s *State) logPreservedItems(items []*model.Item) {
+	for _, it := range items {
+		if it == nil || it.Status != model.StatusInfo {
 			continue
 		}
-		for _, it := range sum.Items {
-			if it == nil || it.Status != model.StatusInfo {
-				continue
-			}
-			for _, p := range it.Preserved {
-				s.AddLog(singleLine(fmt.Sprintf("ⓘ %s kept %s — %s", it.Name, p.Path, p.Reason)), false)
-			}
+		for _, p := range it.Preserved {
+			s.AddLog(singleLine(fmt.Sprintf("ⓘ %s kept %s — %s", it.Name, p.Path, p.Reason)), false)
 		}
 	}
 }

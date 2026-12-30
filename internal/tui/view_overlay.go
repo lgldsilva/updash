@@ -148,6 +148,7 @@ func helpSections() [][]helpBinding {
 			{keys: "Enter", desc: "Show item details / output"},
 			{keys: "Esc", desc: "Cancel filter, dialog, or running operation"},
 			{keys: "R", desc: "Refresh scan"},
+			{keys: "F5", desc: "Retry failed or unverified source"},
 		},
 		{
 			{keys: "Q / Ctrl+C", desc: "Quit updash"},

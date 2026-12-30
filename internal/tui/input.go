@@ -125,7 +125,7 @@ func (s *State) actionAllowedOnTab(action KeyAction) bool {
 	case model.TabLogs:
 		switch action {
 		case KeyUpdateSelected, KeyUpdateAll, KeyCleanSelected, KeyCleanAll,
-			KeySelect, KeySelectAll, KeySelectNone, KeySelectCategory, KeyDetail:
+			KeySelect, KeySelectAll, KeySelectNone, KeySelectCategory, KeyDetail, KeyRetrySource:
 			return false
 		}
 	case model.TabUpdates:
@@ -205,6 +205,8 @@ func (s *State) HandleAction(action KeyAction) tea.Cmd {
 	switch action {
 	case KeyRefresh:
 		return s.runRefresh()
+	case KeyRetrySource:
+		return s.runRetrySource()
 	case KeyPasswordSubmit:
 		return s.submitPassword()
 	}

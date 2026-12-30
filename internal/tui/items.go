@@ -209,3 +209,58 @@ func (s *State) MarkItemCleaning(source SourceIdentity, item ItemIdentity) {
 		it.Status = model.StatusCleaning
 	}
 }
+
+// retryKey is scoped to one summary. Prefix "" identifies the ambient
+// npm install, distinct from each explicit legacy prefix.
+type retryKey struct {
+	ItemIdentity
+	prefix string
+}
+
+// uniqueRetryItems leaves duplicate keys mapped to nil. Both inventories
+// must agree on a unique row before we can move a checkbox or the cursor.
+func uniqueRetryItems(sum *model.SourceSummary) map[retryKey]*model.Item {
+	index := make(map[retryKey]*model.Item, len(sum.Items))
+	for _, it := range sum.Items {
+		id := itemIdentityFor(it, sum.Category)
+		if id.PackageID != "" {
+			id.Name = ""
+		} else if id.Name == "" {
+			continue
+		}
+		key := retryKey{id, it.Prefix}
+		if _, seen := index[key]; seen {
+			index[key] = nil
+		} else {
+			index[key] = it
+		}
+	}
+	return index
+}
+
+// carryRetrySelections returns the replacement for the focused row (if
+// any) and the number of selections that could not safely be restored.
+func carryRetrySelections(old, fresh *model.SourceSummary, cursor *model.Item) (*model.Item, int) {
+	lost := 0
+	for _, it := range old.Items {
+		if it.Selected {
+			lost++
+		}
+	}
+	var focus *model.Item
+	next := uniqueRetryItems(fresh)
+	for key, prev := range uniqueRetryItems(old) {
+		it := next[key]
+		if prev == nil || it == nil {
+			continue
+		}
+		if prev == cursor {
+			focus = it
+		}
+		if prev.Selected && isSelectableStatus(it.Status) {
+			it.Selected = true
+			lost--
+		}
+	}
+	return focus, lost
+}
