@@ -16,16 +16,22 @@ func agentVerificationProblems(rows []*model.SourceSummary, results []*updater.R
 		if r == nil || r.Item == nil || r.Item.Category != model.CatAgent {
 			continue
 		}
+		before := r.Item
+		after := agentItemRow(rows, before.Name)
+		var reason string
 		if isSkippedResult(r) {
 			// A later scan cannot undo a change detected before dispatch.
 			if r.InstallChanged {
 				problems = append(problems, r.Output)
+				continue
 			}
-			continue
+			if before.AgentInstall.Resolved != "" {
+				reason = scanner.AgentIdentityProblem(before, after)
+			}
+		} else {
+			reason = scanner.AgentVerificationProblem(before, after)
 		}
-		before := r.Item
-		after := agentItemRow(rows, before.Name)
-		if reason := scanner.AgentVerificationProblem(before, after); reason != "" {
+		if reason != "" {
 			msg := fmt.Sprintf("%s: %s — cannot verify", before.Name, reason)
 			fmt.Printf("\n⚠ %s\n", msg)
 			problems = append(problems, msg)

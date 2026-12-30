@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,7 @@ type OpenCodeInstallInfo struct {
 	Method       string
 	BinPath      string
 	SystemPrefix bool
+	WriteError   error
 	// SystemPackage is the distro package that owns the binary ("" when none).
 	// A binary owned by pacman/apt/rpm must be updated by that package manager;
 	// writing over it with npm would corrupt the package database.
@@ -44,7 +46,7 @@ const systemPackageProbeTimeout = 10 * time.Second
 var (
 	openCodeLookPath     = exec.LookPath
 	openCodeEvalSymlinks = filepath.EvalSymlinks
-	openCodeDirWritable  = dirWritable
+	openCodeWriteProbe   = probeDirWrite
 	openCodePackageOwner = systemPackageOwner
 )
 
@@ -62,9 +64,11 @@ func OpenCodeInstall() OpenCodeInstallInfo {
 		Method:  ClassifyOpenCodePath(path),
 		BinPath: path,
 	}
-	info.SystemPrefix = !openCodeDirWritable(filepath.Dir(path))
-	if info.SystemPrefix {
+	if err := openCodeWriteProbe(filepath.Dir(path)); errors.Is(err, os.ErrPermission) {
+		info.SystemPrefix = true
 		info.SystemPackage = openCodePackageOwner(path)
+	} else {
+		info.WriteError = err
 	}
 	return info
 }
@@ -91,21 +95,21 @@ func ClassifyOpenCodePath(path string) string {
 	}
 }
 
-// dirWritable reports whether the current user can create files in dir.
+// probeDirWrite returns the filesystem error when a directory cannot be written.
 // It probes with a temp file (removed immediately) instead of guessing from
 // uid/permission bits, which get root, ACLs and group ownership wrong.
-func dirWritable(dir string) bool {
+func probeDirWrite(dir string) error {
 	if dir == "" {
-		return false
+		return os.ErrInvalid
 	}
 	f, err := os.CreateTemp(dir, ".updash-write-probe-*")
 	if err != nil {
-		return false
+		return err
 	}
 	name := f.Name()
 	_ = f.Close()
 	_ = os.Remove(name)
-	return true
+	return nil
 }
 
 // systemPackageQueries maps a distro package manager to the query that names

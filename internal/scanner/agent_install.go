@@ -23,6 +23,12 @@ func IdentifyAgentInstall(it *model.Item, binPath string) model.AgentInstall {
 	}
 	inst.Resolved = resolved
 	inst.Method = model.AgentInstallOther
+	_, npmOnly := AgentNpmInstallTarget(it.Name)
+	own := !npmOnly && len(AgentUpdateCommand(it.Name)) != 0
+	if own && (binPath == resolved || !hasNodeModules(binPath)) && GlobalAgentManager(resolved, it.PackageID) != "" {
+		inst.Method = model.AgentInstallOwnUpdater
+		return inst
+	}
 	if foreignAgentPath(binPath) || foreignAgentPath(resolved) {
 		return inst
 	}
@@ -31,8 +37,7 @@ func IdentifyAgentInstall(it *model.Item, binPath string) model.AgentInstall {
 		inst.Method = model.AgentInstallNpmOther
 		return inst
 	}
-	_, npmOnly := AgentNpmInstallTarget(it.Name)
-	if !npmOnly && len(AgentUpdateCommand(it.Name)) != 0 && !hasNodeModules(resolved) && !strings.EqualFold(filepath.Ext(resolved), ".cmd") {
+	if own && !hasNodeModules(resolved) && !strings.EqualFold(filepath.Ext(resolved), ".cmd") {
 		inst.Method = model.AgentInstallOwnUpdater
 	}
 	return inst
@@ -122,14 +127,41 @@ func AgentNpmInstallTarget(name string) (string, bool) {
 	return a.npmPackage, true
 }
 
+// AgentIdentityProblem also applies to skipped updates, which need no version change.
+func AgentIdentityProblem(before, after *model.Item) string {
+	if after == nil {
+		return "no longer reported by the agent scan after the update"
+	}
+	if !SameAgentInstall(before.AgentInstall, after.AgentInstall) || before.PackageID != after.PackageID {
+		return "installation changed since scan"
+	}
+	return ""
+}
+
+// A successful pnpm update can move the target inside the same global store.
+// Only the version component may change. Skips and preflight stay strict.
+func pnpmStoreUpdated(before, after *model.Item) bool {
+	if before.Status != model.StatusDone || after == nil || after.Status != model.StatusOK ||
+		before.AgentInstall.Method != model.AgentInstallOwnUpdater || before.PackageID != after.PackageID ||
+		GlobalAgentManager(after.AgentInstall.Resolved, after.PackageID) != OpenCodeMethodPnpm {
+		return false
+	}
+	store := func(it *model.Item) string {
+		key := strings.ReplaceAll(it.PackageID, "/", "+") + "@" + normalizeAgentVer(it.CurrentVer)
+		return filepath.FromSlash("/node_modules/.pnpm/" + key + "/node_modules/" + it.PackageID + "/")
+	}
+	expected := before.AgentInstall
+	expected.Resolved = strings.Replace(expected.Resolved, store(before), store(after), 1)
+	return SameAgentInstall(expected, after.AgentInstall)
+}
+
 // AgentVerificationProblem checks identity before freshness. A matching
 // outdated row is conclusive and is reported separately as still outdated.
 func AgentVerificationProblem(before, after *model.Item) string {
+	if reason := AgentIdentityProblem(before, after); reason != "" && !pnpmStoreUpdated(before, after) {
+		return reason
+	}
 	switch {
-	case after == nil:
-		return "no longer reported by the agent scan after the update"
-	case !SameAgentInstall(before.AgentInstall, after.AgentInstall) || before.PackageID != after.PackageID:
-		return "installation changed since scan"
 	case after.Status == model.StatusOK && before.AvailableVer != "" && before.CurrentVer == after.CurrentVer:
 		return "installed version did not change"
 	case after.Status == model.StatusOK && after.CurrentVer != "":

@@ -2,9 +2,11 @@ package updater
 
 import (
 	"context"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/lgldsilva/updash/internal/model"
@@ -15,10 +17,10 @@ import (
 // observed at recheck independently of any executables on the host.
 func scannedAgent(t *testing.T, it *model.Item, prefix string) *model.Item {
 	t.Helper()
-	prev, prevWritable := currentAgentInstall, agentDirWritable
-	agentDirWritable = func(string) bool { return true }
+	prev, prevWritable := currentAgentInstall, agentWriteProbe
+	agentWriteProbe = func(string) error { return nil }
 	currentAgentInstall = func(row *model.Item) model.AgentInstall { return row.AgentInstall }
-	t.Cleanup(func() { currentAgentInstall, agentDirWritable = prev, prevWritable })
+	t.Cleanup(func() { currentAgentInstall, agentWriteProbe = prev, prevWritable })
 	bin := "/home/u/bin/" + scanner.AgentBinary(it.Name)
 	inst := model.AgentInstall{Method: model.AgentInstallOwnUpdater, PackageID: it.PackageID, BinPath: bin, Resolved: bin}
 	if prefix != "" {
@@ -61,7 +63,12 @@ func TestAgentPlans_npmAgentFollowsScannerPrefix(t *testing.T) {
 	active.AgentInstall.Method = model.AgentInstallNpmActive
 	system := codexOutdated()
 	scannedAgent(t, system, "/usr/local")
-	agentDirWritable = func(dir string) bool { return dir != "/usr/local/bin" }
+	agentWriteProbe = func(dir string) error {
+		if dir == "/usr/local/bin" {
+			return os.ErrPermission
+		}
+		return nil
+	}
 	plans, err := agentPlans(context.Background(), []*model.Item{legacy, active, system})
 	if err != nil || len(plans) != 3 {
 		t.Fatalf("agentPlans = %v, %v", plans, err)
@@ -175,7 +182,7 @@ func TestPrepareAgentItem_rootNeedsNoElevation(t *testing.T) {
 	geteuid = func() int { return 0 }
 	t.Cleanup(func() { geteuid = prev })
 	it := scannedAgent(t, codexOutdated(), "/usr/local")
-	agentDirWritable = func(string) bool { return false }
+	agentWriteProbe = func(string) error { return os.ErrPermission }
 	if plan := singlePlan(t, mustPrepare(t, it)); plan.Elevated {
 		t.Fatalf("root must not plan sudo: %+v", plan)
 	}
@@ -307,7 +314,7 @@ func TestMixedAgentPlansRetainHoldsAndSkipOnlySudo(t *testing.T) {
 	system := scannedAgent(t, codexOutdated(), "/usr/local")
 	agy := scannedAgent(t, &model.Item{Name: "Agy", Category: model.CatAgent, Status: model.StatusInfo}, "")
 	held := &model.Item{Name: "Grok", Category: model.CatAgent, Status: model.StatusHeld}
-	agentDirWritable = func(string) bool { return false }
+	agentWriteProbe = func(string) error { return os.ErrPermission }
 	batch, err := PrepareUpdateBatch(t.Context(), model.CatAgent, []*model.Item{system, held, agy})
 	if err != nil {
 		t.Fatal(err)
@@ -355,5 +362,30 @@ func TestAgentSwitchedToSystemOpenCode(t *testing.T) {
 	stubOpenCodeInstall(t, scanner.OpenCodeInstallInfo{BinPath: "/usr/bin/opencode", SystemPackage: "opencode-bin"})
 	if res := updateAgent(t.Context(), it, SilentOptions()); !res.InstallChanged {
 		t.Fatalf("system ownership hid the installation change: %+v", res)
+	}
+}
+
+func TestAgentWriteProbeNotPermission(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("npm shims do not use sudo")
+	}
+	item := scannedAgent(t, codexOutdated(), t.TempDir())
+	info := scanner.OpenCodeInstallInfo{Method: scanner.OpenCodeMethodNpm, BinPath: "/usr/lib/node_modules/opencode-ai/bin/opencode"}
+	stubOpenCodeInstall(t, info)
+	oc := scannedOpenCode(t, &model.Item{Name: agentOpenCode, Category: model.CatAgent})
+	oc.AgentInstall.Method = model.AgentInstallNpmActive
+	for _, cause := range []error{syscall.ENOSPC, syscall.EDQUOT, syscall.EROFS} {
+		agentWriteProbe = func(dir string) error {
+			if strings.HasSuffix(dir, "bin") {
+				return os.ErrPermission
+			}
+			return &os.PathError{Op: "open", Path: dir, Err: cause}
+		}
+		for _, it := range []*model.Item{item, oc} {
+			plan := singlePlan(t, mustPrepare(t, it))
+			if plan.Elevated || plan.Scope != CommandScopeManual || !strings.Contains(plan.Manual, cause.Error()) {
+				t.Errorf("%s: %v must prevent elevation: %+v", it.Name, cause, plan)
+			}
+		}
 	}
 }

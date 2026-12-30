@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -22,15 +23,70 @@ func hasNodeModules(path string) bool {
 	return strings.Contains(strings.ToLower(filepath.ToSlash(path)), "/node_modules/")
 }
 
-// AgentNpmDirWritable checks the actual installation. A launcher outside the
+// GlobalAgentManager confirms a global Bun or pnpm package for an agent's
+// own updater. A project with the same package name must never qualify.
+func GlobalAgentManager(resolved, pkg string) string {
+	root, _, ok := strings.Cut(filepath.ToSlash(resolved), "/node_modules/")
+	if !ok || pkg == "" {
+		return ""
+	}
+	root = filepath.FromSlash(root)
+	manager := globalNodeManager(root)
+	if manager == "" {
+		return ""
+	}
+	// pnpm may link the top-level package into its virtual store.
+	dir, err := filepath.EvalSymlinks(filepath.Join(root, "node_modules", pkg))
+	if err != nil || !strings.HasPrefix(resolved, dir+string(filepath.Separator)) ||
+		hasNodeModules(resolved[len(dir):]) || !confirmedPackage(dir, pkg) {
+		return ""
+	}
+	return manager
+}
+
+func globalNodeManager(root string) string {
+	home, _ := os.UserHomeDir()
+	bun := os.Getenv("BUN_INSTALL")
+	if bun == "" {
+		bun = joinIfSet(home, ".bun")
+	}
+	if filepath.IsAbs(bun) && sameDir(root, filepath.Join(bun, "install", "global")) {
+		return OpenCodeMethodBun
+	}
+	pnpm := activePnpmHome(home)
+	if _, err := strconv.ParseUint(filepath.Base(root), 10, 32); err == nil &&
+		filepath.IsAbs(pnpm) && sameDir(filepath.Dir(root), filepath.Join(pnpm, "global")) {
+		return OpenCodeMethodPnpm
+	}
+	return ""
+}
+
+// PATH candidates can include other installations and their bin directories.
+func activePnpmHome(home string) string {
+	if dir := os.Getenv("PNPM_HOME"); dir != "" {
+		return dir
+	}
+	if runtimeGOOS == "windows" {
+		return joinIfSet(os.Getenv("LOCALAPPDATA"), "pnpm")
+	}
+	if dir := os.Getenv("XDG_DATA_HOME"); dir != "" {
+		return filepath.Join(dir, "pnpm")
+	}
+	if runtimeGOOS == "darwin" {
+		return joinIfSet(home, "Library", "pnpm")
+	}
+	return joinIfSet(home, ".local", "share", "pnpm")
+}
+
+// ProbeAgentNpmDir checks the actual installation. A launcher outside the
 // prefix may leave bin absent, in which case npm creates it under the prefix.
-func AgentNpmDirWritable(dir string) bool {
+func ProbeAgentNpmDir(dir string) error {
 	if filepath.Base(dir) == "bin" {
 		if _, err := os.Lstat(dir); os.IsNotExist(err) {
 			dir = filepath.Dir(dir)
 		}
 	}
-	return dirWritable(dir)
+	return probeDirWrite(dir)
 }
 
 func agentNpmPrefix(path, pkg string) (string, string) {

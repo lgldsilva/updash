@@ -2,7 +2,9 @@ package updater
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -78,22 +80,37 @@ func agentItemPlan(it *model.Item) CommandPlan {
 }
 
 func npmAgentPlan(prefix, pkg string) CommandPlan {
+	elevated, err := npmAgentNeedsSudo(prefix, pkg)
+	if err != nil {
+		return manualPlan("cannot write to installation: " + err.Error())
+	}
 	args := []string{commandInstall, flagGlobal, flagPrefix, prefix, "--allow-scripts=" + pkg, pkg + "@latest"}
-	return CommandPlan{Name: npmCommand, Args: args, Scope: CommandScopeExact, Elevated: npmAgentNeedsSudo(prefix, pkg)}
+	return CommandPlan{Name: npmCommand, Args: args, Scope: CommandScopeExact, Elevated: elevated}
 }
 
-var agentDirWritable = scanner.AgentNpmDirWritable
+var agentWriteProbe = scanner.ProbeAgentNpmDir
 
 // npm replaces the launcher and package, and writes its hidden lockfile in
 // node_modules. The prefix itself need not be writable (e.g. Homebrew).
-func npmAgentNeedsSudo(prefix, pkg string) bool {
+func npmAgentNeedsSudo(prefix, pkg string) (bool, error) {
 	if runtime.GOOS == "windows" {
-		return false // no sudo for npm shims
+		return false, nil // no sudo for npm shims
 	}
 	modules := filepath.Join(prefix, "lib", "node_modules")
 	dir := filepath.Join(modules, pkg)
-	return !agentDirWritable(filepath.Join(prefix, "bin")) || !agentDirWritable(modules) ||
-		(filepath.Dir(dir) != modules && !agentDirWritable(filepath.Dir(dir))) || !agentDirWritable(dir)
+	dirs := []string{filepath.Join(prefix, "bin"), modules, dir}
+	if scope := filepath.Dir(dir); scope != modules {
+		dirs = append(dirs, scope)
+	}
+	elevated := false
+	for _, path := range dirs {
+		if err := agentWriteProbe(path); errors.Is(err, os.ErrPermission) {
+			elevated = true
+		} else if err != nil {
+			return false, err
+		}
+	}
+	return elevated, nil
 }
 
 func agentManualReason(item *model.Item) string {

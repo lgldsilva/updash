@@ -21,8 +21,16 @@ func openCodeUpgradePlan(base []string, item *model.Item) CommandPlan {
 	if item != nil && item.AgentInstall.Resolved != info.BinPath {
 		return manualPlan(agentInstallChanged)
 	}
+	if info.WriteError != nil {
+		return manualPlan("cannot write to installation: " + info.WriteError.Error())
+	}
 	if info.SystemPackage != "" {
 		return manualPlan(fmt.Sprintf("OpenCode at %s is owned by the system package manager (%s) — update it there", info.BinPath, info.SystemPackage))
+	}
+	if item != nil && item.AgentInstall.Method == model.AgentInstallOwnUpdater && len(base) > 0 {
+		if method := scanner.GlobalAgentManager(info.BinPath, item.PackageID); method != "" {
+			return openCodeMethodPlan(base, method)
+		}
 	}
 	if info.Method == scanner.OpenCodeMethodNpm || (item != nil && item.AgentInstall.Prefix != "") {
 		return openCodeNpmPlan(item, info)
@@ -51,6 +59,9 @@ func openCodeNpmPlan(item *model.Item, info scanner.OpenCodeInstallInfo) Command
 		return manualPlan("OpenCode npm package ownership not confirmed")
 	}
 	plan := npmAgentPlan(item.AgentInstall.Prefix, pkg)
+	if plan.Scope == CommandScopeManual {
+		return plan
+	}
 	plan.Elevated = plan.Elevated || info.SystemPrefix
 	if !plan.Elevated && item.AgentInstall.Method == model.AgentInstallNpmActive {
 		return openCodeMethodPlan(scanner.AgentUpdateCommand(item.Name), scanner.OpenCodeMethodNpm)

@@ -206,8 +206,10 @@ The same installation checks apply to agent batches in the TUI, `--update`
 and `--all`. Global npm updates require the expected name in `package.json`
 and a matching Unix `<prefix>/lib/node_modules/<package>/` target or Windows
 `<prefix>\<agent>.cmd` shim pointing into `<prefix>\node_modules\<package>`.
-Local projects, Bun, pnpm, Volta and ambiguous launchers are skipped with a
-reason. For both OpenCode majors, the curl installer is only used for the
+Agents with their own updater (OpenCode, Claude Code, Gemini CLI, MimoCode)
+also update from a confirmed global Bun or pnpm store. Local projects, Volta,
+ambiguous launchers and npm-only agents installed by Bun or pnpm are skipped
+with a reason. For both OpenCode majors, the curl installer is only used for the
 current user's `~/.opencode/bin/opencode` launcher.
 If the active npm inventory cannot confirm the installed version,
 the scanner checks the registry. Declining elevation or using
