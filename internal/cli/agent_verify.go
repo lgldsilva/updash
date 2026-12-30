@@ -13,7 +13,14 @@ import (
 func agentVerificationProblems(rows []*model.SourceSummary, results []*updater.Result) []string {
 	var problems []string
 	for _, r := range results {
-		if r == nil || r.Item == nil || r.Item.Category != model.CatAgent || isSkippedResult(r) {
+		if r == nil || r.Item == nil || r.Item.Category != model.CatAgent {
+			continue
+		}
+		if isSkippedResult(r) {
+			// A later scan cannot undo a change detected before dispatch.
+			if r.InstallChanged {
+				problems = append(problems, r.Output)
+			}
 			continue
 		}
 		before := r.Item

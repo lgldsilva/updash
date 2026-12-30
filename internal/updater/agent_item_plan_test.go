@@ -2,6 +2,7 @@ package updater
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -14,9 +15,10 @@ import (
 // observed at recheck independently of any executables on the host.
 func scannedAgent(t *testing.T, it *model.Item, prefix string) *model.Item {
 	t.Helper()
-	prev := currentAgentInstall
+	prev, prevWritable := currentAgentInstall, agentDirWritable
+	agentDirWritable = func(string) bool { return true }
 	currentAgentInstall = func(row *model.Item) model.AgentInstall { return row.AgentInstall }
-	t.Cleanup(func() { currentAgentInstall = prev })
+	t.Cleanup(func() { currentAgentInstall, agentDirWritable = prev, prevWritable })
 	bin := "/home/u/bin/" + scanner.AgentBinary(it.Name)
 	inst := model.AgentInstall{Method: model.AgentInstallOwnUpdater, PackageID: it.PackageID, BinPath: bin, Resolved: bin}
 	if prefix != "" {
@@ -51,8 +53,7 @@ func codexOutdated() *model.Item {
 }
 
 // A copy the scanner placed outside the active npm prefix is updated THERE;
-// an active copy stays pinned too, and a
-// system prefix is elevated like any other explicit prefix.
+// an active copy stays pinned too. Only the system bin is read-only here.
 func TestAgentPlans_npmAgentFollowsScannerPrefix(t *testing.T) {
 	legacy := codexOutdated()
 	scannedAgent(t, legacy, "/home/u/.npm-global")
@@ -60,6 +61,7 @@ func TestAgentPlans_npmAgentFollowsScannerPrefix(t *testing.T) {
 	active.AgentInstall.Method = model.AgentInstallNpmActive
 	system := codexOutdated()
 	scannedAgent(t, system, "/usr/local")
+	agentDirWritable = func(dir string) bool { return dir != "/usr/local/bin" }
 	plans, err := agentPlans(context.Background(), []*model.Item{legacy, active, system})
 	if err != nil || len(plans) != 3 {
 		t.Fatalf("agentPlans = %v, %v", plans, err)
@@ -72,8 +74,8 @@ func TestAgentPlans_npmAgentFollowsScannerPrefix(t *testing.T) {
 	if !slices.Equal(plans[1].Args, wantActive) || plans[1].Elevated {
 		t.Fatalf("active copy must stay pinned: %+v", plans[1])
 	}
-	if !slices.Equal(plans[2].Args, []string{commandInstall, flagGlobal, flagPrefix, "/usr/local", "--allow-scripts=@openai/codex", "@openai/codex@latest"}) || !plans[2].Elevated {
-		t.Fatalf("system prefix must be elevated: %+v", plans[2])
+	if !slices.Equal(plans[2].Args, []string{commandInstall, flagGlobal, flagPrefix, "/usr/local", "--allow-scripts=@openai/codex", "@openai/codex@latest"}) || plans[2].Elevated != (runtime.GOOS != "windows") {
+		t.Fatalf("wrong plan for a read-only prefix: %+v", plans[2])
 	}
 }
 
@@ -118,8 +120,8 @@ func TestPrepareAgentItem_activePrefixIsSaidSo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan := singlePlan(t, batch); !plan.Elevated || !slices.Contains(plan.Args, "/usr/local") {
-		t.Fatalf("system prefix must stay explicit and elevated: %+v", plan)
+	if plan := singlePlan(t, batch); plan.Elevated || !slices.Contains(plan.Args, "/usr/local") {
+		t.Fatalf("writable prefix must stay explicit without sudo: %+v", plan)
 	}
 	if install != "npm global (active prefix)" {
 		t.Fatalf("install = %q", install)
@@ -172,7 +174,9 @@ func TestPrepareAgentItem_rootNeedsNoElevation(t *testing.T) {
 	prev := geteuid
 	geteuid = func() int { return 0 }
 	t.Cleanup(func() { geteuid = prev })
-	if plan := singlePlan(t, mustPrepare(t, scannedAgent(t, codexOutdated(), "/usr/local"))); plan.Elevated {
+	it := scannedAgent(t, codexOutdated(), "/usr/local")
+	agentDirWritable = func(string) bool { return false }
+	if plan := singlePlan(t, mustPrepare(t, it)); plan.Elevated {
 		t.Fatalf("root must not plan sudo: %+v", plan)
 	}
 }
@@ -297,9 +301,13 @@ func TestBatchRefusesUnidentifiedAgent(t *testing.T) {
 }
 
 func TestMixedAgentPlansRetainHoldsAndSkipOnlySudo(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("npm shims do not use sudo")
+	}
 	system := scannedAgent(t, codexOutdated(), "/usr/local")
 	agy := scannedAgent(t, &model.Item{Name: "Agy", Category: model.CatAgent, Status: model.StatusInfo}, "")
 	held := &model.Item{Name: "Grok", Category: model.CatAgent, Status: model.StatusHeld}
+	agentDirWritable = func(string) bool { return false }
 	batch, err := PrepareUpdateBatch(t.Context(), model.CatAgent, []*model.Item{system, held, agy})
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +328,7 @@ func TestMixedAgentPlansRetainHoldsAndSkipOnlySudo(t *testing.T) {
 		return "updated", "", nil
 	}
 	results := ExecutePreparedBatch(t.Context(), plain, SilentOptions())
-	if len(results) != 2 || results[0].Item != system || results[0].Error != "⊘ sudo denied" || results[1].Item != agy || !results[1].Success {
+	if len(results) != 2 || results[0].Item != system || results[0].InstallChanged || results[0].Error != "⊘ sudo denied" || results[1].Item != agy || !results[1].Success {
 		t.Fatalf("results %+v", results)
 	}
 }
@@ -337,7 +345,15 @@ func TestAgentOwnUpdaterStopsOnPrefixChange(t *testing.T) {
 		return "", "", nil
 	}
 	got := ExecutePreparedBatch(t.Context(), b, SilentOptions())
-	if len(got) != 1 || !strings.Contains(got[0].Error, "prefix") {
+	if len(got) != 1 || !got[0].InstallChanged || !strings.Contains(got[0].Error, "prefix") {
 		t.Fatalf("missing refusal: %v", got)
+	}
+}
+
+func TestAgentSwitchedToSystemOpenCode(t *testing.T) {
+	it := scannedAgent(t, &model.Item{Name: agentOpenCode, Category: model.CatAgent}, "")
+	stubOpenCodeInstall(t, scanner.OpenCodeInstallInfo{BinPath: "/usr/bin/opencode", SystemPackage: "opencode-bin"})
+	if res := updateAgent(t.Context(), it, SilentOptions()); !res.InstallChanged {
+		t.Fatalf("system ownership hid the installation change: %+v", res)
 	}
 }

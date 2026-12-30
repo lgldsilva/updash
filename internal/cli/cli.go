@@ -671,7 +671,12 @@ func runUpdateBatches(
 ) (ok, fail, skipped int, allResults []*updater.Result) {
 	nativeItems, normalItems := partitionNativeElevated(plat, items, cfg)
 	var elevSession *elevate.Session
-	ctx = primeElevationSessionForBatches(ctx, plat, prepared, cfg, &elevSession)
+	deferNative := plat.OS == "darwin" && nativeMacAvail()
+	// Agents share the native group's prompt, but may be the only elevated plans.
+	if agents := prepared[model.CatAgent]; agents != nil && updater.PlansRequireElevation(agents.Plans()) {
+		deferNative = len(nativeItems) > 0
+	}
+	ctx = primeElevationSessionForBatches(ctx, deferNative, prepared, cfg, &elevSession)
 
 	env := updateBatchEnv{
 		plat:        plat,

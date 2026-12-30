@@ -11,9 +11,6 @@ import (
 	"github.com/lgldsilva/updash/internal/updater"
 )
 
-// itemOnlySelection is the --item scan: the agent source and nothing else.
-const itemOnlySelection = string(model.CatAgent)
-
 // runItemUpdate is `--update --item <agent>`: one catalog agent, one
 // installation, one action. Only the agent source is scanned, before and
 // after the update, and only the named row is looked at, so another agent's
@@ -26,10 +23,7 @@ func runItemUpdate(ctx context.Context, cfg Config, plat model.PlatformInfo) (in
 	if err != nil {
 		return 0, 0, &ExitError{Code: 2, Err: fmt.Errorf("%w: %q — accepted names: %s", err, cfg.Item, strings.Join(scanner.AgentCatalogNames(), ", "))}
 	}
-	sel, err := resolvePhase(plat, scanner.ScopeUpdate, itemOnlySelection)
-	if err != nil {
-		return 0, 0, err
-	}
+	sel := scanner.AgentSelection(name)
 	defer printReboot(cfg, plat, sel)
 	pass := updatePass{plat: plat, sel: sel, cfg: cfg, item: name}
 

@@ -496,7 +496,7 @@ func (s *State) startUpdateAll(groups []*preparedUpdateGroup, program Sender) te
 			if len(group.batch.Items()) == 0 {
 				continue
 			}
-			ok, fail, n := runUpdateGroup(env, group, done, total, program)
+			ok, fail, n := runUpdateGroup(&env, group, done, total, program)
 			success += ok
 			failed += fail
 			done += n
@@ -510,7 +510,7 @@ func (s *State) startUpdateAll(groups []*preparedUpdateGroup, program Sender) te
 
 // runUpdateGroup runs one category batch on the worker goroutine. It only
 // touches the env snapshot and item copies — never State.
-func runUpdateGroup(env workerEnv, group *preparedUpdateGroup, done, total int, program Sender) (ok, fail, n int) {
+func runUpdateGroup(env *workerEnv, group *preparedUpdateGroup, done, total int, program Sender) (ok, fail, n int) {
 	items := group.batch.Items()
 	program.Send(UpdateBatchDoneMsg{
 		Generation: env.generation,
@@ -520,12 +520,13 @@ func runUpdateGroup(env workerEnv, group *preparedUpdateGroup, done, total int, 
 		Items:    itemIdentities(items),
 	})
 
-	sess, elevErr := tryMASElevation(env, group, program)
+	sess, elevErr := tryMASElevation(*env, group, program)
 	var results []*updater.Result
 	if elevErr != nil {
-		results = resultsAfterElevationDenied(env, group, elevErr, program)
+		results = resultsAfterElevationDenied(*env, group, elevErr, program)
 	} else {
-		results = execUpdateBatch(env.withSession(sess), group, program)
+		env.sess = sess
+		results = execUpdateBatch(*env, group, program)
 	}
 	var fresh *model.SourceSummary
 	if group.category == model.CatAgent {

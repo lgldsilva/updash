@@ -18,11 +18,11 @@ var openCodeInstall = scanner.OpenCodeInstall
 // may select that method. The installed major decides the npm channel.
 func openCodeUpgradePlan(base []string, item *model.Item) CommandPlan {
 	info := openCodeInstall()
+	if item != nil && item.AgentInstall.Resolved != info.BinPath {
+		return manualPlan(agentInstallChanged)
+	}
 	if info.SystemPackage != "" {
 		return manualPlan(fmt.Sprintf("OpenCode at %s is owned by the system package manager (%s) — update it there", info.BinPath, info.SystemPackage))
-	}
-	if item != nil && item.AgentInstall.Resolved != info.BinPath {
-		return manualPlan("OpenCode installation changed since scan")
 	}
 	if info.Method == scanner.OpenCodeMethodNpm || (item != nil && item.AgentInstall.Prefix != "") {
 		return openCodeNpmPlan(item, info)
@@ -50,11 +50,11 @@ func openCodeNpmPlan(item *model.Item, info scanner.OpenCodeInstallInfo) Command
 	if item == nil || item.AgentInstall.Prefix == "" || item.PackageID != pkg {
 		return manualPlan("OpenCode npm package ownership not confirmed")
 	}
-	if !info.SystemPrefix && item.AgentInstall.Method == model.AgentInstallNpmActive {
+	plan := npmAgentPlan(item.AgentInstall.Prefix, pkg)
+	plan.Elevated = plan.Elevated || info.SystemPrefix
+	if !plan.Elevated && item.AgentInstall.Method == model.AgentInstallNpmActive {
 		return openCodeMethodPlan(scanner.AgentUpdateCommand(item.Name), scanner.OpenCodeMethodNpm)
 	}
-	plan := npmAgentPlan(item.AgentInstall.Prefix, pkg)
-	plan.Elevated = info.SystemPrefix
 	return plan
 }
 

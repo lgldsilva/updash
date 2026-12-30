@@ -3,6 +3,8 @@ package updater
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/lgldsilva/updash/internal/model"
@@ -21,6 +23,11 @@ func agentPlans(_ context.Context, items []*model.Item) ([]CommandPlan, error) {
 	return plans, nil
 }
 
+const (
+	agentInstallChanged = "installation changed since scan — rescan before updating"
+	agentPrefixChanged  = "active npm prefix changed or unavailable — rescan before updating"
+)
+
 func agentRefusal(it *model.Item) string {
 	inst := it.AgentInstall
 	switch inst.Method {
@@ -30,7 +37,7 @@ func agentRefusal(it *model.Item) string {
 		return fmt.Sprintf("%s at %s is not managed by npm or a supported updater — use its own installer", it.Name, inst.BinPath)
 	}
 	if inst.PackageID != it.PackageID || !scanner.SameAgentInstall(inst, currentAgentInstall(it)) {
-		return "installation changed since scan — rescan before updating"
+		return agentInstallChanged
 	}
 	return ""
 }
@@ -41,7 +48,7 @@ func agentDispatchRefusal(ctx context.Context, it *model.Item, plan CommandPlan)
 	if plan.Name != npmCommand && it.AgentInstall.Method == model.AgentInstallNpmActive {
 		out, err := npmPrefixRunner(ctx)
 		if err != nil || !scanner.SameDir(strings.TrimSpace(string(out)), it.AgentInstall.Prefix) {
-			return "active npm prefix changed or unavailable — rescan before updating"
+			return agentPrefixChanged
 		}
 	}
 	return agentRefusal(it)
@@ -72,7 +79,21 @@ func agentItemPlan(it *model.Item) CommandPlan {
 
 func npmAgentPlan(prefix, pkg string) CommandPlan {
 	args := []string{commandInstall, flagGlobal, flagPrefix, prefix, "--allow-scripts=" + pkg, pkg + "@latest"}
-	return CommandPlan{Name: npmCommand, Args: args, Scope: CommandScopeExact, Elevated: npmPrefixNeedsSudo(prefix)}
+	return CommandPlan{Name: npmCommand, Args: args, Scope: CommandScopeExact, Elevated: npmAgentNeedsSudo(prefix, pkg)}
+}
+
+var agentDirWritable = scanner.AgentNpmDirWritable
+
+// npm replaces the launcher and package, and writes its hidden lockfile in
+// node_modules. The prefix itself need not be writable (e.g. Homebrew).
+func npmAgentNeedsSudo(prefix, pkg string) bool {
+	if runtime.GOOS == "windows" {
+		return false // no sudo for npm shims
+	}
+	modules := filepath.Join(prefix, "lib", "node_modules")
+	dir := filepath.Join(modules, pkg)
+	return !agentDirWritable(filepath.Join(prefix, "bin")) || !agentDirWritable(modules) ||
+		(filepath.Dir(dir) != modules && !agentDirWritable(filepath.Dir(dir))) || !agentDirWritable(dir)
 }
 
 func agentManualReason(item *model.Item) string {

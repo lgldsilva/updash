@@ -14,10 +14,16 @@ import (
 	"sync"
 
 	"github.com/lgldsilva/updash/internal/model"
+	"golang.org/x/mod/semver"
 )
 
 // AgentSource scans AI coding assistant tools.
-type AgentSource struct{}
+type AgentSource struct{ only string }
+
+// AgentSelection limits both the initial scan and verification to one catalog entry.
+func AgentSelection(name string) Selection {
+	return Selection{scope: ScopeUpdate, only: string(model.CatAgent), sources: []Source{&AgentSource{only: name}}}
+}
 
 func (s *AgentSource) Category() model.Category { return model.CatAgent }
 func (s *AgentSource) Label() string            { return "AI Agents" }
@@ -230,6 +236,9 @@ func (s *AgentSource) Scan(ctx context.Context, plat model.PlatformInfo) ([]*mod
 	var installed []agentDef
 	var paths []model.AgentInstall
 	for _, a := range catalog {
+		if s.only != "" && a.name != s.only {
+			continue
+		}
 		if path, err := exec.LookPath(a.binary); err == nil {
 			resolved, _ := filepath.EvalSymlinks(path)
 			paths = append(paths, model.AgentInstall{BinPath: path, Resolved: resolved})
@@ -601,9 +610,14 @@ func ApplyAgentOutdated(it *model.Item, latest string) {
 	it.Status = model.StatusOutdated
 }
 
-// compareAgentVersions compares numeric semver cores. Unknown formats return
-// -1 so that a newly discovered version remains visible instead of hidden.
+// Use SemVer precedence, retaining the numeric fallback for nonstandard CLIs.
+// Unknown formats return -1 so a newly discovered version remains visible.
 func compareAgentVersions(current, latest string) int {
+	// x/mod also accepts shortened versions such as v2.0.
+	full := func(v string) bool { return strings.Count(v, ".") >= 2 && semver.IsValid("v"+v) }
+	if full(current) && full(latest) {
+		return semver.Compare("v"+current, "v"+latest)
+	}
 	parse := func(v string) ([]int, bool) {
 		core := strings.SplitN(v, "-", 2)[0]
 		parts := strings.Split(core, ".")

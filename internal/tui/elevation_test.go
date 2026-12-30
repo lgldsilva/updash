@@ -259,3 +259,43 @@ func TestPasswordEscapeKeepsAgentWorkerAlive(t *testing.T) {
 		t.Fatal("password refusal cancelled the entire worker")
 	}
 }
+
+func TestUpdateWorkerReusesGrantedSession(t *testing.T) {
+	prev := seams
+	t.Cleanup(func() { seams = prev })
+	seams.PlansRequireElevation = updater.PlansRequireElevation
+	seams.EnabledSources = func(model.PlatformInfo, bool) []scanner.Source { return nil }
+	sess := elevate.NewSession()
+	sess.SetPasswordless()
+	seams.ExecutePreparedBatch = func(ctx context.Context, b preparedUpdateBatch, _ updater.Options) []*updater.Result {
+		if elevate.FromContext(ctx) != sess {
+			t.Errorf("%s did not receive the granted session", b.Category())
+		}
+		return []*updater.Result{{Item: b.Items()[0], Success: true}}
+	}
+	var groups []*preparedUpdateGroup
+	for _, cat := range []model.Category{model.CatApt, model.CatNpm} {
+		b := elevBatchStub{cat: cat, items: []*model.Item{{Category: cat}}, plans: []updater.CommandPlan{{Name: string(cat), Elevated: true}}}
+		groups = append(groups, &preparedUpdateGroup{category: cat, batch: b})
+	}
+	msgs := make(retrySender, 10)
+	NewWithVersion("", "").startUpdateAll(groups, msgs)
+	prompts := 0
+	for {
+		select {
+		case msg := <-msgs:
+			switch m := msg.(type) {
+			case ElevRequiredMsg:
+				prompts++
+				m.Wait <- sess
+			case UpdateAllDoneMsg:
+				if prompts != 1 || m.Success != 2 {
+					t.Fatalf("prompts=%d success=%d", prompts, m.Success)
+				}
+				return
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("worker did not finish")
+		}
+	}
+}

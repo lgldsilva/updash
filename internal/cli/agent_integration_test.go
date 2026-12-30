@@ -210,6 +210,40 @@ func TestAgentElevationDeniedRunsAgy(t *testing.T) {
 		t.Fatalf("ok=%d fail=%d skip=%d results=%+v", ok, fail, skip, res)
 	}
 	assertAgyUpdateRan(t, dir)
+
+	checkMacAgentPrompt(t, b)
+}
+
+func checkMacAgentPrompt(t *testing.T, b *updater.PreparedUpdateBatch) {
+	t.Helper()
+	nativeMacAvail = func() bool { return true }
+	prepared := map[model.Category]*updater.PreparedUpdateBatch{model.CatAgent: b}
+	for _, tc := range []struct {
+		skipPassword, cancel bool
+		wantPrompts, wantOK  int
+	}{{true, false, 0, 1}, {false, true, 1, 1}, {false, false, 1, 2}} {
+		prompts := 0
+		promptMacSess = func(context.Context, string) (*elevate.Session, error) {
+			prompts++
+			if tc.cancel {
+				return nil, elevate.ErrDialogCancelled
+			}
+			return readyPasswordlessSession(), nil
+		}
+		executePreparedBatch = func(ctx context.Context, batch *updater.PreparedUpdateBatch, _ updater.Options) []*updater.Result {
+			if updater.PlansRequireElevation(batch.Plans()) != elevate.FromContext(ctx).Ready() {
+				t.Fatal("agent plan and authorization disagree")
+			}
+			if tc.wantOK == 1 {
+				return updater.ExecutePreparedBatch(ctx, batch, updater.SilentOptions())
+			}
+			return []*updater.Result{{Item: b.Items()[0], Success: true}, {Item: b.Items()[1], Success: true}}
+		}
+		ok, fail, skip, _ := runUpdateBatches(t.Context(), model.PlatformInfo{OS: "darwin"}, nil, b.Items(), prepared, updater.SilentOptions(), Config{SkipPassword: tc.skipPassword})
+		if ok != tc.wantOK || fail != 0 || skip != 2-tc.wantOK || prompts != tc.wantPrompts {
+			t.Fatalf("%+v: prompts=%d ok=%d fail=%d skip=%d", tc, prompts, ok, fail, skip)
+		}
+	}
 }
 
 func TestActiveInstallCannotVerifyUnchangedVersion(t *testing.T) {
@@ -220,5 +254,113 @@ func TestActiveInstallCannotVerifyUnchangedVersion(t *testing.T) {
 	after.AgentInstall = before.AgentInstall
 	if reason := scanner.AgentVerificationProblem(before, after); reason == "" {
 		t.Fatal("freshness changed, version did not")
+	}
+}
+
+func TestBatchAgentChangedBeforeMutation(t *testing.T) {
+	for _, mode := range []string{"update", "all"} {
+		for _, phase := range []string{"planning", "execution"} {
+			t.Run(mode+"/"+phase, func(t *testing.T) {
+				chosen, other := agentPair(t, "chosen")
+				fixtureFile(t, filepath.Join(other, "version"), "1.3.0\n")
+				swap := func() { t.Setenv("PATH", other+"/bin:"+chosen+"/bin") }
+				if phase == "planning" {
+					runSelection = func(ctx context.Context, p model.PlatformInfo, s scanner.Selection) []*model.SourceSummary {
+						rows := scanner.RunSelection(ctx, p, s)
+						swap()
+						return rows
+					}
+				} else {
+					executePreparedBatch = func(ctx context.Context, b *updater.PreparedUpdateBatch, o updater.Options) []*updater.Result {
+						swap()
+						return updater.ExecutePreparedBatch(ctx, b, o)
+					}
+				}
+				cfg := Config{Only: "agent", SkipPassword: true}
+				var err error
+				out := captureStdout(t, func() {
+					if mode == "all" {
+						err = RunAll(t.Context(), cfg)
+					} else {
+						_, _, err = RunUpdate(t.Context(), cfg)
+					}
+				})
+				if ExitCode(err) != 2 || strings.Contains(out, "✓ Verified") || !strings.Contains(out, "installation changed") {
+					t.Errorf("code=%d %s", ExitCode(err), out)
+				}
+				if _, err := os.Stat(os.Getenv("HOME") + "/installs"); !os.IsNotExist(err) {
+					t.Fatal("unexpected install")
+				}
+			})
+		}
+	}
+}
+
+func TestItemOnlyProbesRequestedAgent(t *testing.T) {
+	chosen, active := agentPair(t, "chosen")
+	t.Setenv("PATH", active+"/bin:"+chosen+"/bin")
+	pkg := filepath.Join(active, "lib/node_modules/@github/copilot")
+	fixtureFile(t, filepath.Join(pkg, "package.json"), `{"name":"@github/copilot"}`)
+	fixtureFile(t, filepath.Join(pkg, "cli.js"), "#!/bin/sh\necho 1.2.0\n")
+	if err := os.Symlink(filepath.Join(pkg, "cli.js"), filepath.Join(active, "bin/copilot")); err != nil {
+		t.Fatal(err)
+	}
+	fixtureFile(t, filepath.Join(active, "bin/npm"), `#!/bin/sh
+read -r v < "$OTHER/version"
+case "$1" in
+config) echo "$OTHER";;
+ls) echo '{"dependencies":{"@openai/codex":{"version":"'"$v"'"},"@github/copilot":{"version":"1.2.0"}}}';;
+outdated)
+ echo "$*" >> "$HOME/probes"
+ case "$*" in
+  *@github/copilot*) echo '{"@github/copilot":{}}';;
+  *) echo '{"@openai/codex":{"latest":"1.3.0"}}';;
+ esac;;
+install) echo 1.3.0 > "$OTHER/version";;
+*) exit 9;;
+esac
+`)
+	_, _, code, out := runItem(t, Config{Item: "codex"})
+	if got := fixtureRead(t, os.Getenv("HOME")+"/probes"); code != 0 || got != strings.Repeat("outdated -g --json @openai/codex\n", 2) || !strings.Contains(out, "✓ Verified") {
+		t.Fatalf("code=%d probes=%q %s", code, got, out)
+	}
+}
+
+func TestAgentNpmDirectoryElevation(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root needs no sudo")
+	}
+	chosen, _ := agentPair(t, "chosen")
+	item := codexRow(model.StatusOutdated)
+	item.AgentInstall = scanner.AgentInstallOf(item)
+	for _, sub := range []string{"bin", "lib/node_modules", "lib/node_modules/@openai", "lib/node_modules/@openai/codex"} {
+		t.Run(sub, func(t *testing.T) {
+			dir := filepath.Join(chosen, sub)
+			if err := os.Chmod(dir, 0550); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := os.Chmod(dir, 0750); err != nil {
+					t.Error(err)
+				}
+			}()
+			b, _, err := updater.PrepareAgentItem(t.Context(), item, nil)
+			if err != nil || !updater.PlansRequireElevation(b.Plans()) {
+				t.Fatalf("read-only %s needs elevation: %v", dir, err)
+			}
+		})
+	}
+}
+
+func TestAgentCanCreateMissingBin(t *testing.T) {
+	chosen, _ := agentPair(t, "chosen")
+	external := filepath.Join(t.TempDir(), "external")
+	if err := os.Rename(filepath.Join(chosen, "bin"), external); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", external)
+	_, _, code, out := runItem(t, Config{Only: "agent", SkipPassword: true})
+	if code != 0 || !strings.Contains(out, "✓ 1 updated") {
+		t.Fatalf("code=%d %s", code, out)
 	}
 }

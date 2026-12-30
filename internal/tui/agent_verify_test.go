@@ -36,7 +36,7 @@ func TestAgentWorkerVerifiesBeforeSuccess(t *testing.T) {
 			return &model.SourceSummary{Category: model.CatAgent, Label: src.Label(), Items: []*model.Item{next}}
 		}
 		var msgs agentMessages
-		ok, fail, _ := runUpdateGroup(workerEnv{ctx: t.Context()}, group, 0, 1, &msgs)
+		ok, fail, _ := runUpdateGroup(&workerEnv{ctx: t.Context()}, group, 0, 1, &msgs)
 		if (ok == 1) == changed || (fail == 1) != changed || len(msgs) != 3 {
 			t.Errorf("changed=%t ok=%d fail=%d msgs=%d", changed, ok, fail, len(msgs))
 		}

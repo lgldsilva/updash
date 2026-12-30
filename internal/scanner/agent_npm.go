@@ -22,6 +22,17 @@ func hasNodeModules(path string) bool {
 	return strings.Contains(strings.ToLower(filepath.ToSlash(path)), "/node_modules/")
 }
 
+// AgentNpmDirWritable checks the actual installation. A launcher outside the
+// prefix may leave bin absent, in which case npm creates it under the prefix.
+func AgentNpmDirWritable(dir string) bool {
+	if filepath.Base(dir) == "bin" {
+		if _, err := os.Lstat(dir); os.IsNotExist(err) {
+			dir = filepath.Dir(dir)
+		}
+	}
+	return dirWritable(dir)
+}
+
 func agentNpmPrefix(path, pkg string) (string, string) {
 	if pkg == "" {
 		return "", ""
